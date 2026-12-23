@@ -2,7 +2,7 @@
 <package format="2">
   <name>webgl_rviz</name>
   <version>0.1.0</version>
-  <description>Read-only WebGL viewer for local ROS 1 topics and TF.</description>
+  <description>RViz Classic browser interface for ROS 1 topics and TF.</description>
   <maintainer email="js-ch3n@users.noreply.github.com">js-ch3n</maintainer>
   <license>Unlicensed</license>
   <url type="repository">https://github.com/js-ch3n/webgl-rviz</url>
@@ -17,5 +17,6 @@
   <exec_depend>nav_msgs</exec_depend>
   <exec_depend>visualization_msgs</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
   <exec_depend>python3-rospkg</exec_depend>
 </package>

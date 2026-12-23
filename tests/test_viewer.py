@@ -42,7 +42,7 @@ class LaunchTests(unittest.TestCase):
                     return self.send_error(404)
                 self.send_response(200)
                 self.end_headers()
-                self.wfile.write(json.dumps(dict(boot='test',topics=[],frames=[],master=True)).encode())
+                self.wfile.write(json.dumps(dict(boot='test',topics=[],frames=[],master=True,classic=True)).encode())
 
             def log_message(self,*args):
                 pass

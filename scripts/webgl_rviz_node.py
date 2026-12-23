@@ -1,18 +1,20 @@
 #!/usr/bin/python3
-"""Local, read-only, on-demand ROS 1 bridge for the Web RViz display."""
+"""Loopback ROS 1 bridge for the RViz Classic WebGL frontend."""
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import count
 from pathlib import Path
 import json
+import os
 import secrets
 import struct
 import threading
 import time
 
-import numpy as np
 import rospy
 import tf2_ros
+import yaml
+from webgl_rviz_classic import Tools, resources, load_config, save_config, native_default
 from webgl_rviz_messages import KINDS, decode, update_markers, vec
 from webgl_rviz_browser import show_viewer
 
@@ -21,12 +23,14 @@ if not (ROOT/'index.html').is_file():
     import rospkg
     ROOT = Path(rospkg.RosPack().get_path('webgl_rviz'))/'web'
 ASSETS = {name:(ROOT/name).read_bytes() for name in (
-    'index.html','style.css','viewer.js','camera.js','app.js','runtime.js','three.min.js','OrbitControls.js')}
+    'index.html','style.css','viewer.js','camera.js','app.js','runtime.js','tree.js','three.min.js')}
+ASSETS_LOCAL = resources()
+INITIAL = native_default()
 BOOT = secrets.token_hex(8)
 SERIAL = count(1)
 CLOCK = time.monotonic
 TF_TOPICS = ('/tf','/tf_static')
-MAX_TOPICS = 16
+MAX_TOPICS = 64
 
 
 def encode(obj):
@@ -61,13 +65,13 @@ class Stream:
             if dt>=0.7:
                 self.rate = round(self.ticks/dt,1)
                 self.reset_at,self.ticks = now,0
-            gap = {'cloud':.025,'path':.08,'pose':.008,'info':.25,'poses':.05}.get(self.kind,0)
+            gap = {'cloud':.025,'path':.08,'pose':.008,'info':.25,'poses':.05,'image':.033}.get(self.kind,0)
             if now-self.sampled < gap:
                 return
             self.sampled = now
             try:
                 if msg._connection_header.get('type') != self.typ:
-                    raise ValueError('话题类型已变化，正在刷新')
+                    raise ValueError('Topic type changed')
                 frame,stamp,info,payload = decode(self.typ,raw)
                 self.frame = frame.strip('/')
                 if self.kind=='marker':
@@ -85,12 +89,12 @@ class Stream:
             except Exception as exc:
                 self.error = str(exc)[:150] or '消息解析失败'
 
-    def read(self, after, fixed, now):
+    def read(self, after, fixed, now, until=None):
         with self.lock:
             status = dict(frame=self.frame, hz=self.rate if now-self.last<2 else 0,
                           age=round(max(now-self.last,0),2) if self.last else None,
                           received=self.received,bytes=self.bytes,error=self.error)
-            entries = [e for e in self.history if e[0]>after]
+            entries = [e for e in self.history if e[0]>after and (until is None or e[2].to_sec()<=until)]
         samples = []
         for serial,source,stamp,info,payload in entries:
             meta = dict(seq=serial,stamp=stamp.to_sec(),length=len(payload))
@@ -108,7 +112,7 @@ class Stream:
                 if status['error'] and not visible and info['markers']:
                     continue
             else:
-                tf = None if self.kind=='info' else transform(fixed,source,stamp)
+                tf = None if self.kind in ('info','image') else transform(fixed,source,stamp)
                 if tf is False:
                     if not samples:
                         status['error'] = frame_error(source,fixed)
@@ -121,7 +125,7 @@ class Stream:
 
 
 def frame_error(source, fixed):
-    return '无 TF：%s → %s' % (source,fixed) if source else '消息缺少 frame_id'
+    return 'No transform from [%s] to [%s]' % (source,fixed) if source else 'Empty frame_id'
 
 
 def transform(target,source,stamp):
@@ -177,11 +181,13 @@ class Topics:
 
     def catalog(self):
         with self.lock:
-            names = set(buffer._getFrameStrings())
+            tf_frames = sorted(buffer._getFrameStrings())
+            names = set(tf_frames)
             names.update(s.frame for s in self.active.values() if s.frame)
             topics = [dict(name=k,type=t,kind='tf' if k in TF_TOPICS else KINDS.get(t,'info'))
                       for k,t in sorted(self.available.items())]
-            return dict(topics=topics,frames=sorted(names),master=self.master_ok,boot=BOOT)
+            return dict(topics=topics,frames=sorted(names),tf=tf_frames,master=self.master_ok,
+                        boot=BOOT,classic=True)
 
     def subscribe(self, client, names):
         with self.lock:
@@ -197,34 +203,39 @@ class Topics:
 
 def frame_packet(req):
     client = req['client']
-    fixed = req.get('fixed','camera_init')
+    fixed = req.get('fixed','map')
     cursors = req['topics']
     if not (isinstance(client,str) and 0<len(client)<80 and isinstance(fixed,str)
             and 0<len(fixed)<=200 and isinstance(cursors,dict) and len(cursors)<=MAX_TOPICS
             and all(isinstance(n,int) and n>=0 for n in cursors.values())):
         raise ValueError('invalid subscription')
     streams = registry.subscribe(client,set(cursors))
-    thinning = req.get('thin',{})
-    meta = dict(boot=BOOT,master=registry.master_ok,topics={})
+    meta = dict(boot=BOOT,master=registry.master_ok,topics={},ros=rospy.Time.now().to_sec(),wall=time.time())
     body = []
     now = CLOCK()
     if not req.get('paused'):
+        until = None
+        mode = req.get('sync')
+        ref = streams.get(req.get('source',''))
+        if mode in (1,2) and ref:
+            with ref.lock:
+                if ref.history and ref.history[-1][2]:
+                    meta['ros'] = ref.history[-1][2].to_sec()
+                    until = meta['ros'] + (0.05 if mode==2 else 0)
         for name,s in streams.items():
             if not s:
                 meta['topics'][name] = dict(waiting=True)
                 continue
-            status,samples = s.read(cursors[name] if req.get('boot')==BOOT else 0,fixed,now)
+            status,samples = s.read(cursors[name] if req.get('boot')==BOOT else 0,fixed,now,until)
             meta['topics'][name] = dict(status,kind=s.kind,type=s.typ,samples=[a for a,_ in samples])
-            step = thinning.get(name,1)
-            for sample,binary in samples:
-                if s.kind=='cloud' and type(step) is int and step in (2,4,8):
-                    binary = np.frombuffer(binary,dtype='V16')[::step].tobytes()
-                    sample['length'] = len(binary)
+            for _,binary in samples:
                 body.append(binary)
         if req.get('tf'):
             axes = {}
             for frame in buffer._getFrameStrings()[:100]:
-                trans = transform(fixed,frame,rospy.Time())
+                trans = transform(fixed,frame,rospy.Time.from_sec(meta['ros']) if until is not None else rospy.Time())
+                if trans is False and mode==2:
+                    trans = transform(fixed,frame,rospy.Time())
                 if trans is not False:
                     axes[frame] = trans
             meta['axes'] = axes
@@ -274,6 +285,11 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split('?',1)[0]
         if path == '/api/topics':
             return self.send_body(encode(registry.catalog()),'application/json')
+        if path == '/api/config':
+            return self.send_body(encode(INITIAL),'application/json')
+        if path.startswith('/resources/') and path[11:] in ASSETS_LOCAL:
+            mime,data = ASSETS_LOCAL[path[11:]]
+            return self.send_body(data,mime)
         name = 'index.html' if path=='/' else path[1:]
         if name in ASSETS:
             mime = {'html':'text/html','js':'application/javascript','css':'text/css'}[name.split('.')[-1]]
@@ -285,17 +301,33 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             n = int(self.headers.get('Content-Length','0'))
-            if self.path!='/api/frame' or self.headers.get_content_type()!='application/json' or not 0<n<=16384:
+            if self.headers.get_content_type()!='application/json' or not 0<n<=4194304:
                 return self.send_error(400)
-            packet = frame_packet(json.loads(self.rfile.read(n)))
-        except (ValueError,TypeError,KeyError,AttributeError):
+            args = json.loads(self.rfile.read(n))
+            if self.path=='/api/open':
+                return self.send_body(encode(load_config(args['yaml'])),'application/json')
+            if self.path=='/api/save':
+                return self.send_body(save_config(args).encode(),'text/plain; charset=utf-8')
+            if self.path=='/api/tool':
+                if not self.headers.get('Origin') or self.headers.get('X-RViz-Session')!=BOOT:
+                    return self.send_error(403)
+                return self.send_body(encode(tool_server.publish(args)),'application/json')
+            if self.path!='/api/frame':
+                return self.send_error(404)
+            packet = frame_packet(args)
+        except (ValueError,TypeError,KeyError,AttributeError,yaml.YAMLError,RecursionError,rospy.ROSException):
             return self.send_error(400)
         self.send_body(packet,'application/octet-stream')
 
 
 if __name__ == '__main__':
     rospy.init_node('webgl_rviz',anonymous=True)
-    port = int(rospy.get_param('~port',8765))
+    port = int(rospy.get_param('~port',8766))
+    config = rospy.get_param('~config','') or os.environ.get('WEBGL_RVIZ_CONFIG','')
+    if config:
+        path = Path(config).expanduser()
+        INITIAL = dict(name=path.name,config=load_config(path.read_text()))
+    tool_server = Tools()
     server = ThreadingHTTPServer(('127.0.0.1',port),Handler)
     buffer = tf2_ros.Buffer(debug=False)
     listener = tf2_ros.TransformListener(buffer,queue_size=100)

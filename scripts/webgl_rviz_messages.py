@@ -8,8 +8,9 @@ import rospy
 
 KINDS = {
     'sensor_msgs/PointCloud2': 'cloud',
-    'livox_ros_driver/CustomMsg': 'cloud',
-    'livox_ros_driver2/CustomMsg': 'cloud',
+    'sensor_msgs/PointCloud': 'cloud',
+    'sensor_msgs/Image': 'image',
+    'sensor_msgs/CompressedImage': 'image',
     'sensor_msgs/LaserScan': 'cloud',
     'nav_msgs/Odometry': 'pose',
     'geometry_msgs/PoseStamped': 'pose',
@@ -18,6 +19,8 @@ KINDS = {
     'geometry_msgs/PoseArray': 'poses',
     'nav_msgs/Path': 'path',
     'nav_msgs/OccupancyGrid': 'grid',
+    'nav_msgs/GridCells': 'cells',
+    'geometry_msgs/PolygonStamped': 'polygon',
     'visualization_msgs/Marker': 'marker',
     'visualization_msgs/MarkerArray': 'marker',
 }
@@ -68,8 +71,11 @@ def cloud2(m):
     fields = {f.name:f for f in m.fields if f.datatype in TYPES and f.count > 0}
     keys = ['x','y','z']
     if not all(k in fields for k in keys):
-        raise ValueError('PointCloud2 缺少 x / y / z 字段')
+        raise ValueError('PointCloud2 is missing x, y or z')
     extra = next((k for k in ('intensity','reflectivity','reflectance','i') if k in fields), None)
+    rgb = next((k for k in ('rgb','rgba') if k in fields and fields[k].datatype in (5,6,7)),None)
+    if not extra and rgb:
+        extra = rgb
     if extra:
         keys.append(extra)
     endian = '>' if m.is_bigendian else '<'
@@ -78,7 +84,13 @@ def cloud2(m):
                        formats=[endian+TYPES[fields[k].datatype] for k in keys]))
     data = np.ndarray((m.height,m.width), dt, m.data, strides=(m.row_step,m.point_step))
     a = data.reshape(-1)[::subsample(data.size)]
-    return pack_cloud(a['x'], a['y'], a['z'], a[extra] if extra else None, data.size)
+    values = a[extra] if extra else None
+    if rgb and extra == rgb:
+        values = values.view(endian+'u4') & 0xffffff
+    info,payload = pack_cloud(a['x'],a['y'],a['z'],values,data.size)
+    if rgb and extra == rgb:
+        info.update(rgb=True,intensity=False)
+    return info,payload
 
 
 def livox(raw):
@@ -103,6 +115,23 @@ def scan(m):
     return pack_cloud(ranges[i]*np.cos(angle), ranges[i]*np.sin(angle), 0, intensity, len(ranges))
 
 
+def image_data(m):
+    if hasattr(m,'format'):
+        if len(m.data)>16777216:
+            raise ValueError('Compressed image exceeds 16 MiB')
+        mime = 'image/png' if 'png' in m.format.lower() else 'image/jpeg'
+        return dict(mime=mime), bytes(m.data)
+    enc = m.encoding.lower()
+    channels = {'rgb8':3,'bgr8':3,'rgba8':4,'bgra8':4,'mono8':1,'8uc1':1}.get(enc)
+    if not channels or not 0<m.width*m.height<=4194304:
+        raise ValueError('Image requires 8-bit RGB, BGR, RGBA, BGRA or mono, up to 4 MP')
+    src = np.ndarray((m.height,m.width,channels),'u1',m.data,strides=(m.step,channels,1))
+    out = np.empty((m.height,m.width,4),'u1')
+    out[:,:,:3] = src[:,:,2::-1] if enc.startswith('bgr') else src[:,:,:3]
+    out[:,:,3] = src[:,:,3] if channels==4 else 255
+    return dict(width=m.width,height=m.height),out.tobytes()
+
+
 def decode(typ, raw):
     """Return (frame, stamp, metadata, payload). Marker state is handled separately."""
     kind = KINDS.get(typ, 'info')
@@ -112,13 +141,28 @@ def decode(typ, raw):
     if kind == 'info' and (not cls or len(raw)>262144):
         return '', rospy.Time(), {'sample':'未安装该消息类型或消息较大，仅显示接收统计'}, b''
     if not cls:
-        raise ValueError('未安装 '+typ)
+        raise ValueError('Unknown ROS message type '+typ)
     m = cls().deserialize(raw)
     h = getattr(m,'header',None)
     frame,stamp = (h.frame_id,h.stamp) if h else ('',rospy.Time())
     data = b''
-    if kind == 'cloud':
+    if kind=='image':
+        info,data = image_data(m)
+    elif typ=='sensor_msgs/PointCloud':
+        n = len(m.points)
+        xyz = np.asarray([vec(p) for p in m.points[::subsample(n)]],dtype='<f4').reshape(-1,3)
+        intensity = next((c.values[::subsample(n)] for c in m.channels
+                          if c.name=='intensity' and len(c.values)==n),None)
+        info,data = pack_cloud(*xyz.T,intensity,n)
+    elif kind == 'cloud':
         info, data = scan(m) if typ.endswith('/LaserScan') else cloud2(m)
+    elif kind in ('cells','polygon'):
+        src = m.cells if kind=='cells' else m.polygon.points
+        a = [vec(p) for p in src[:100000]]
+        if kind=='polygon' and a:
+            a.append(a[0])
+        data = np.asarray(a,dtype='<f4').tobytes()
+        info = dict(width=m.cell_width,height=m.cell_height) if kind=='cells' else {}
     elif kind == 'pose':
         p = m.pose.pose if hasattr(m.pose, 'pose') else m.pose
         info = dict(pose=pose(p), child=getattr(m,'child_frame_id',''))

@@ -1,150 +1,270 @@
 'use strict';
-let discovering=false, lastTF=0;
+const client=crypto.randomUUID(),decoder=new TextDecoder();
+let lastCatalog='',lastStatus='',lastTf=0,nextUpdate=0,stopped=false,discovering=false;
+async function post(path,payload){
+  const r=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json','X-RViz-Session':state.boot},
+    body:JSON.stringify(payload),signal:AbortSignal.timeout(5000)});
+  if(!r.ok)throw Error('RViz '+path+' failed ('+r.status+').');
+  return r;
+}
+async function publish(tool,p,yaw){
+  const options=toolData(tool);
+  const args={tool,topic:options.Topic,frame:state.global['Fixed Frame'],pose:[p.x,p.y,p.z,yaw],
+    stddev:[options['X std deviation'],options['Y std deviation'],options['Theta std deviation']]};
+  const result=await (await post('tool',args)).json();
+  message('Published to '+result.topic+' at '+fmt(tuple(p))+(result.connected?'':' (no subscribers)'));
+}
+function statusUpdate(){
+  const key=JSON.stringify([state.frames,state.tfFrames,...[...state.layers.values()].map(l=>[l.stats.error,!!l.stats.received])]);
+  if(key!==lastStatus&&!state.finishEdit){lastStatus=key;renderDisplays()}
+  refreshValues('displayTree');
+}
 async function discover(){
   if(discovering||stopped)return;
   discovering=true;
-  try {
-    const res=await fetch('/api/topics',{signal:AbortSignal.timeout(4000)});
-    if(!res.ok)throw Error(res.status);
-    const json=await res.json();
-    master=json.master;
-    const changed=JSON.stringify(catalog)!==JSON.stringify(json.topics);
-    catalog=json.topics;frames=json.frames;
-    $('frames').replaceChildren(...framesForMenu().map(f=>new Option(f,f)));
-    if(changed&&$('topicDialog').open){
-      selected=new Set([...selected].filter(n=>catalog.some(t=>t.name===n)));
-      listTopics();
-    }
-  }catch(e){master=false}
+  try{
+    const data=await (await fetch('/api/topics',{signal:AbortSignal.timeout(3500)})).json();
+    state.master=data.master;state.frames=data.frames;state.tfFrames=data.tf||[];
+    const rev=JSON.stringify(data.topics);
+    if(rev!==lastCatalog){state.topics=data.topics;lastCatalog=rev;updateSync()}
+    statusUpdate();
+  }catch(e){message('Unable to contact ROS. Retrying...')}
   finally{discovering=false}
 }
-function schedule(delay){
-  clearTimeout(timer);
-  if(!stopped&&!inflight)timer=setTimeout(poll,delay);
+function updateSync(){
+  const select=$('source'),source=state.syncSource||select.value;
+  select.replaceChildren();
+  for(const d of state.layers.values())if(d.enabled&&topicOf(d.data))select.add(new Option(d.data.Name,topicOf(d.data)));
+  if([...select.options].some(o=>o.value===source))select.value=source;
+  select.hidden=$('sync').selectedIndex===0;
 }
-const decoder=new TextDecoder();
+$('source').onchange=()=>{state.syncSource=$('source').value;state.revision++};
+$('sync').onchange=()=>{updateSync();state.revision++};
+function resetScene(){
+  state.revision++;state.transforms={};state.selection=[];view.clearGuide();renderSelection();
+  for(const layer of state.layers.values()){
+    const seq=layer.seq;layer.reset();
+    if(state.resetTime)layer.seq=seq;
+  }
+  view.project();statusUpdate();
+}
+$('reset').onclick=()=>{
+  state.base=null;state.resetTime=true;resetScene();state.resetTime=false;message('Time reset.');
+};
+$('pause').onclick=()=>{
+  state.paused=!state.paused;state.revision++;
+  $('pause').textContent=state.paused?'Resume':'Pause';$('pause').classList.toggle('checked',state.paused);
+};
+function updateTime(meta){
+  if(state.paused)return;
+  const next=meta.ros;
+  if(next<state.ros-.1){state.base=null;resetScene()}
+  state.ros=next;state.wall=meta.wall;
+  if(!state.base)state.base={ros:state.ros,wall:state.wall};
+  for(const k of ['ros','wall']){
+    $(k).value=state[k].toFixed(2);
+    $(k+'Elapsed').value=Math.max(0,state[k]-state.base[k]).toFixed(2);
+  }
+}
+function subscriptions(){
+  const byTopic=new Map();
+  for(const layer of state.layers.values()){
+    const name=topicOf(layer.data),type=layer.type;
+    if(!name||!layer.enabled||!specs[type]?.length)continue;
+    if(!byTopic.has(name))byTopic.set(name,[]);
+    byTopic.get(name).push(layer);
+  }
+  return byTopic;
+}
 async function poll(){
-  if(stopped||inflight)return;
-  inflight=true;
-  const rev=revision,now=performance.now();
-  const topics=Object.fromEntries([...displays].filter(([,d])=>d.cfg.enabled).map(([n,d])=>[n,d.seq]));
-  const thin=Object.fromEntries(cfg.layers.filter(c=>c.enabled&&c.thin>1).map(c=>[c.name,c.thin]));
-  const tf=cfg.tf&&now-lastTF>=120;
+  if(stopped)return;
+  const now=performance.now(),rev=state.revision;
+  const byTopic=subscriptions(),topics=Object.fromEntries([...byTopic].map(([name,list])=>[name,Math.min(...list.map(l=>l.seq))]));
+  const sync=$('sync').selectedIndex,source=$('source').value;
   try{
-    const res=await fetch('/api/frame',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({client,fixed:cfg.fixed,topics,boot,tf,paused,thin}),signal:AbortSignal.timeout(4500)});
-    if(!res.ok)throw Error('HTTP '+res.status);
-    const bytes=await res.arrayBuffer();
-    if(rev!==revision||stopped)return;
+    const tf=now-lastTf>50&&([...state.layers.values()].some(l=>l.enabled&&
+        (l.type==='TF'||l.data['Reference Frame']&&l.data['Reference Frame']!==fixed))||state.current['Target Frame']!==fixed);
+    const reply=await post('frame',{client,topics,tf,boot:state.boot,paused:state.paused,fixed:state.global['Fixed Frame'],
+      source:sync?source:'',sync});
+    const bytes=await reply.arrayBuffer();
+    if(rev!==state.revision||stopped)return;
     const n=new DataView(bytes).getUint32(0,true);
     const meta=JSON.parse(decoder.decode(new Uint8Array(bytes,4,n)));
-    if(boot&&boot!==meta.boot)resetView(true);
-    boot=meta.boot;master=meta.master;online=true;
-    if(meta.axes&&cfg.tf){
-      lastTF=now;view.tree(meta.axes);
-      $('tfInfo').textContent=Object.keys(meta.axes).join(' · ')||'暂无连通的 TF';
+    if(state.boot&&state.boot!==meta.boot){state.base=null;resetScene()}
+    state.boot=meta.boot;state.master=meta.master;updateTime(meta);
+    if(meta.axes){
+      state.transforms=meta.axes;lastTf=now;
+      for(const l of state.layers.values())if(l.enabled)l.updateTF();
+      view.project();
     }
-    let offset=n+4,poseChanged=false,rebuild=false;
-    for(const [name,status] of Object.entries(meta.topics)) {
-      const d=displays.get(name);
-      if(!d)throw Error('unexpected topic');
-      if(status.kind&&(status.kind!==d.cfg.kind||status.type!==d.cfg.type)){
-        d.reset();Object.assign(d.cfg,layer({name,type:status.type,kind:status.kind}));rebuild=true;
+    let offset=4+n;
+    for(const [name,s] of Object.entries(meta.topics)){
+      const layers=byTopic.get(name)||[],samples=s.samples||[];delete s.samples;
+      for(const layer of layers){
+        layer.stats={...s};
+        if(s.type&&!specs[layer.type]?.includes(s.type))layer.stats.error='Expected '+specs[layer.type]?.join(', ')+', got '+s.type;
       }
-      for(const sample of status.samples||[]){
-        try{
-          d.receive(sample,bytes,offset);
-          if(d.cfg.kind==='pose')poseChanged=true;
-        }catch(e){
-          console.error(e);status.error='显示失败：'+e.message;
+      for(const [index,sample] of samples.entries()){
+        for(const l of layers){
+          if(index<samples.length-(l.data['Queue Size']||samples.length))continue;
+          if(sample.seq<=l.seq||!specs[l.type]?.includes(s.type))continue;
+          try {l.receive(sample,bytes,offset)}
+          catch(e){l.stats.error=e.message;console.error(e)}
         }
         offset+=Math.ceil(sample.length/4)*4;
       }
-      delete status.samples;d.stats=status;
     }
-    if(rebuild){drawLayers();checkTarget();persist()}
-    if(poseChanged)view.track();
-    if(now-lastPaint>270){paintStatus();lastPaint=now}
-  } catch(e) {
-    if(online)console.warn('Web RViz',e);
-    online=false;paintStatus();
-  } finally {
-    inflight=false;
-    schedule(rev!==revision?0:!online?950:paused?1100:document.hidden?600:
-      Object.keys(topics).length?Math.max(5,35-(performance.now()-now)):180);
+    if(now>nextUpdate){statusUpdate();nextUpdate=now+250}
+    if(!meta.master)message('Waiting for ROS Master...');
+  }catch(e){message('Connection lost. Retrying...');state.master=false}
+  finally{
+    const interval=!state.master?850:state.paused||document.hidden?500:
+      (byTopic.size||state.current['Target Frame']!==fixed||[...state.layers.values()].some(l=>l.type==='TF'))?30:90;
+    if(!stopped)setTimeout(poll,Math.max(5,interval-(performance.now()-now)));
   }
 }
-window.addEventListener('pagehide',()=>{
-  stopped=true;clearTimeout(timer);
+function disconnect(){
+  if(stopped)return;
+  stopped=true;
   fetch('/api/frame',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},
     body:JSON.stringify({client,topics:{}})}).catch(()=>{});
-});
-window.addEventListener('pageshow',e=>{if(e.persisted){stopped=false;client=crypto.randomUUID();discover();schedule(0)}});
-document.addEventListener('visibilitychange',()=>{if(!document.hidden){discover();schedule(0)}});
-$('togglePanel').onclick=()=>document.body.classList.toggle('hidePanel');
-$('help').onclick=()=>$('guide').showModal();
-$('settings').onclick=()=>$('options').showModal();
-$('defaults').onclick=()=>{
-  for(const d of displays.values())d.remove();
-  displays.clear();
-  Object.assign(cfg,defaults(),{bookmarks:cfg.bookmarks});
-  $('options').close();syncGlobals();drawLayers();resetView(true);view.home();
-};
-$('full').onclick=async()=>{
-  try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen()}
-  catch(e){notify('浏览器未允许全屏')}
-};
-for(const id of ['move','pick','measure'])$(id).onclick=()=>view.toolMode(id);
-$('fit').onclick=()=>view.fit();
-$('center').onclick=()=>view.home();
-$('in').onclick=()=>view.zoom(1.3);
-$('out').onclick=()=>view.zoom(1/1.3);
-$('clear').onclick=()=>{resetView(false);notify('已清空当前页面的显示缓存')};
-$('pause').onclick=()=>{
-  paused=!paused;
-  $('pause').classList.toggle('on',paused);
-  $('pause').innerHTML=icon(paused?'play':'pause')+'<span>'+(paused?'继续':'暂停')+'</span>';
-  invalidated();
-};
-document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>{
-  view.setView(b.dataset.mode);closeMenus();
-});
-$('follow').onclick=()=>view.toggleFollow();
-$('targets').onclick=()=>{
-  const el=$('targetMenu');el.innerHTML='<div class="mini">选择跟随目标</div>';
-  for(const c of cfg.layers)if(c.enabled&&c.kind==='pose'){
-    const btn=document.createElement('button');btn.textContent=c.name;
-    btn.classList.toggle('on',c.name===cfg.target);
-    btn.onclick=()=>chooseTarget(c.name);el.append(btn);
-  }
-  if(el.children.length===1)el.innerHTML+='<div class="mini">请先添加位姿或里程计</div>';
-  menu('targetMenu');
-};
-function bookmarks(){
-  const root=$('bookmarks');root.replaceChildren();
-  cfg.bookmarks.forEach((b,i)=>{
-    const row=document.createElement('div');row.className='row';
-    row.innerHTML='<button title="'+esc(b.fixed)+'">'+esc(b.name)+'</button><button class="square" title="删除收藏">'+icon('x')+'</button>';
-    row.firstElementChild.onclick=()=>{view.restore(b);closeMenus()};
-    row.lastElementChild.onclick=()=>{cfg.bookmarks.splice(i,1);persist();bookmarks()};
-    root.append(row);
-  });
 }
-$('more').onclick=()=>{bookmarks();menu('viewMenu')};
-$('saveView').onsubmit=e=>{
-  e.preventDefault();const input=e.target.querySelector('input'),name=input.value.trim();
-  if(!name)return;
-  cfg.bookmarks=cfg.bookmarks.filter(b=>b.name!==name);
-  cfg.bookmarks.unshift({...view.bookmark(),name});
-  input.value='';persist();bookmarks();
+window.addEventListener('pagehide',disconnect);
+window.addEventListener('pageshow',e=>{if(e.persisted){stopped=false;discover();poll()}});
+window.addEventListener('beforeunload',e=>{if(state.modified&&localStorage.getItem('rviz.ask')==='1'){e.preventDefault();e.returnValue=''}});
+function quit(){
+  window.close();
+  if(!window.closed)message('Close this browser tab to exit RViz.');
+}
+function modelDisplay(o){
+  const t=typeOf(o);
+  if(!t)throw Error('Missing display Class.');
+  const defaults=makeData(t,o.Name||t),d={...defaults,...o};
+  for(const [k,val] of Object.entries(defaults)){
+    if(val&&typeof val==='object'&&!Array.isArray(val)){
+      d[k]=d[k]&&typeof d[k]==='object'?{...val,...d[k]}:{...val,Value:d[k]};
+    }
+  }
+  d.Enabled=d.Value=!!(o.Enabled??o.Value??true);
+  if(t==='Group')d.Displays=(o.Displays||[]).map(modelDisplay);
+  return d;
+}
+function loadConfig(config,name){
+  const vm=config['Visualization Manager'],panels=config.Panels||[],geometry=config['Window Geometry']||{};
+  const displays=(vm.Displays||[]).map(modelDisplay);
+  const global={...defaults(),...vm['Global Options']};
+  global['Fixed Frame']=String(global['Fixed Frame']).replace(/^\/+/,'')||'map';
+  const tools=vm.Tools?.map(o=>({...makeTool(typeOf(o)),...o}))||Object.keys(names).map(makeTool);
+  const saved=vm.Views?.Saved||[];
+  if(!Array.isArray(saved)||!Array.isArray(panels))throw Error('Invalid Views or Panels.');
+  Object.assign(state,{global,displays,tools,saved,config,fileName:name,base:null,selection:[],modified:false,transforms:{}});
+  $('description').textContent='';document.title=name+' - RViz';
+  state.collapsed.left=!!geometry['Hide Left Dock'];state.collapsed.right=!!geometry['Hide Right Dock'];
+  for(const k of Object.keys(panelNames))$(k).hidden=!['Displays','Views','Time'].includes(k);
+  $('description').hidden=false;
+  for(const panel of panels){
+    const id=typeOf(panel).replaceAll(' ','');
+    if(id==='Time'){$('sync').selectedIndex=clamp(panel.SyncMode||0,0,2);state.syncSource=panel.SyncSource||''}
+    const tree=id==='Displays'?'displayTree':id==='Views'?'viewTree':'';
+    if(tree){
+      const ratio=panel['Property Tree Widget']?.['Splitter Ratio']||panel['Splitter Ratio']||.5;
+      $(tree).style.setProperty('--split',clamp(ratio*100,10,90)+'%');
+    }
+    if(id==='Displays'){
+      document.documentElement.style.setProperty('--help',clamp(panel['Help Height']??78,0,320)+'px');
+      $('description').hidden=panel['Help Height']===0;
+      const paths=panel['Property Tree Widget']?.Expanded||[];
+      if(paths.length){
+        expand(global,'global',paths.includes('/Global Options1'));
+        expand(global,'status',paths.includes('/Status1'));
+      }
+      function restore(list,path){
+        const counts=new Map();
+        for(const d of list){
+          const index=(counts.get(d.Name)||0)+1;counts.set(d.Name,index);
+          const key=path+'/'+d.Name+index;
+          if(paths.includes(key))expand(d,'open',true);
+          for(const k of Object.keys(d))if(paths.includes(key+'/'+k+'1'))expand(d,k+'-property',true);
+          if(d.Displays)restore(d.Displays,key);
+        }
+      }
+      restore(displays,'');
+    }
+  }
+  if(innerWidth<700)state.collapsed.right=true;
+  applyView(vm.Views?.Current||defaultView());refreshAll();docks();
+  $('displayTree').scrollTop=0;$('viewTree').scrollTop=0;message(statusHint);
+}
+function exportConfig(){
+  const data=structuredClone(state.config);
+  const vm=data['Visualization Manager']||{};
+  const paths=[];
+  if(isOpen(state.global,'global',true))paths.push('/Global Options1');
+  if(isOpen(state.global,'status',true))paths.push('/Status1');
+  function remember(list,path){
+    const counts=new Map();
+    for(const d of list){
+      const index=(counts.get(d.Name)||0)+1;counts.set(d.Name,index);
+      const key=path+'/'+d.Name+index;
+      if(isOpen(d,'open'))paths.push(key);
+      if(d.Displays)remember(d.Displays,key);
+    }
+  }
+  remember(state.displays,'');
+  const panels=data.Panels||['Displays','Selection','ToolProperties','Views','Time'].map(id=>({Class:'rviz/'+panelNames[id],Name:panelNames[id]}));
+  for(const p of panels){
+    if(typeOf(p)==='ToolProperties')p.Class='rviz/Tool Properties';
+    if(typeOf(p)==='Displays')p['Help Height']=$('description').offsetHeight;
+    if(typeOf(p)==='Time'){p.SyncMode=$('sync').selectedIndex;p.SyncSource=$('source').value}
+    if(typeOf(p)==='Displays')p['Property Tree Widget']={...p['Property Tree Widget'],Expanded:paths,'Splitter Ratio':parseFloat($('displayTree').style.getPropertyValue('--split')||50)/100};
+  }
+  return {...data,Panels:panels,'Visualization Manager':{Class:'',Name:'root',Enabled:true,Value:true,...vm,
+    'Global Options':state.global,Displays:state.displays,Tools:state.tools,Views:{Current:state.current,Saved:state.saved}},
+    'Window Geometry':{...data['Window Geometry'],'Hide Left Dock':state.collapsed.left,'Hide Right Dock':state.collapsed.right}};
+}
+function recent(){
+  try{return JSON.parse(localStorage.getItem('rviz.recent')||'[]')}catch(_){return []}
+}
+function rememberFile(name,data){
+  try{localStorage.setItem('rviz.recent',JSON.stringify([{name,data},...recent().filter(f=>f.name!==name)].slice(0,5)))}catch(_){}
+}
+function recentMenu(){
+  const items=recent().map(f=>[f.name,()=>loadConfig(f.data,f.name)]);
+  menuAt(120,100,items.length?items:[['(Empty)',null]]);
+}
+function openFile(){$('file').value='';$('file').click()}
+$('file').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  try{
+    const data=await (await post('open',{yaml:await f.text()})).json();
+    loadConfig(data,f.name);rememberFile(f.name,data);
+  }catch(err){notice('Error loading config',err.message)}
 };
-document.addEventListener('keydown',e=>{
-  if(document.querySelector('dialog[open]')||e.ctrlKey||e.altKey||e.metaKey||e.target.matches('input,select,textarea'))return;
-  const k=e.key.toLowerCase();
-  const map={1:'orbit',2:'top',3:'front',4:'side'};
-  const actions={a:'add',p:'pick',m:'measure',f:'fit',r:'center',' ':'pause',escape:'move','5':'follow','+':'in','=':'in','-':'out',tab:'togglePanel'};
-  if(map[k])view.setView(map[k]);
-  else if(actions[k]){e.preventDefault();if(!e.repeat)$(actions[k]).click()}
-  if(k==='escape')closeMenus();
-});
-syncGlobals();drawLayers();discover();setInterval(discover,3000);schedule(0);
+function download(data,name){
+  const a=document.createElement('a');a.href=URL.createObjectURL(data);a.download=name;a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),3000);
+}
+function saveFile(as){
+  const save=async name=>{
+    try{
+      if(!name.endsWith('.rviz'))name+='.rviz';
+      const data=exportConfig(),res=await post('save',data);
+      download(await res.blob(),name);state.fileName=name;document.title=name+' - RViz';
+      rememberFile(name,data);state.modified=false;
+    }catch(err){notice('Error saving config',err.message)}
+  };
+  if(as)ask('Save Config As',state.fileName,save);else save(state.fileName);
+}
+function snapshot(){
+  view.renderer.render(view.scene,view.camera);
+  view.canvas.toBlob(blob=>{if(blob)download(blob,'rviz.png')},'image/png');
+}
+async function start(){
+  try{
+    const data=await (await fetch('/api/config')).json();
+    if(data.config)loadConfig(data.config,data.name);
+    else loadConfig({'Visualization Manager':{Displays:[makeData('Grid')]}},'default.rviz');
+    await discover();setInterval(discover,2200);poll();
+  }catch(e){console.error(e);notice('RViz',e.message)}
+}
+start();

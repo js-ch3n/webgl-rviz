@@ -1,10 +1,6 @@
 'use strict';
 const T = THREE, V = T.Vector3, $ = id => document.getElementById(id);
 const unit = new V(1,1,1);
-const modes = {orbit:'轨道',top:'俯视',front:'正视',side:'侧视',back:'后视',left:'左视',bottom:'仰视',ego:'第一人称'};
-const directions = {orbit:[15,-22,16],top:[0,0,1],bottom:[0,0,-1],front:[1,0,0],back:[-1,0,0],side:[0,-1,0],left:[0,1,0]};
-const tones = {cloud:'#54dfc2',pose:'#ffb363',point:'#ffc072',poses:'#ba97f8',path:'#86adff',marker:'#ed93c0',grid:'#9eabfd',info:'#a2bfd6',tf:'#a4e697'};
-
 function matrix(p) {
   const m = new T.Matrix4();
   if (p) m.compose(new V().fromArray(p),new T.Quaternion().fromArray(p,3).normalize(),unit);
@@ -46,10 +42,12 @@ function textSprite(text, color='#dbeaf8', h=.4) {
   sprite.scale.set(h*512/56,h,1);
   return sprite;
 }
-function arrow(color) {
+function arrow(color,shape={}) {
   // Local ROS forward direction is +X.
-  const g=new T.Group(), mat=new T.MeshBasicMaterial({color});
-  for (const [geo,x] of [[new T.CylinderGeometry(.036,.036,.68,10),.34],[new T.ConeGeometry(.128,.32,12),.84]]) {
+  const length=shape['Shaft Length']??.68,radius=shape['Shaft Radius']??.036;
+  const head=shape['Head Length']??.32,headRadius=shape['Head Radius']??.128;
+  const g=new T.Group(),mat=new T.MeshLambertMaterial({color,transparent:shape.Alpha<1,opacity:shape.Alpha??1});
+  for (const [geo,x] of [[new T.CylinderGeometry(radius,radius,length,12),length/2],[new T.ConeGeometry(headRadius,head,12),length+head/2]]) {
     const obj=new T.Mesh(geo,mat);
     obj.rotation.z=-Math.PI/2;
     obj.position.x=x;
@@ -62,40 +60,6 @@ function polyline(a,color) {
   g.setAttribute('position',new T.BufferAttribute(a,3));
   return new T.Line(g,new T.LineBasicMaterial({color}));
 }
-function put(buf,a,offset) {
-  buf.array.set(a,offset);
-  const r=buf.updateRange;
-  if (r.count>0) {
-    const end=Math.max(r.offset+r.count,offset+a.length);
-    r.offset=Math.min(offset,r.offset); r.count=end-r.offset;
-  } else {r.offset=offset;r.count=a.length}
-  buf.needsUpdate=true;
-}
-function cloudObject(cap) {
-  const buf=new T.InterleavedBuffer(new Float32Array(cap*4),4).setUsage(T.DynamicDrawUsage);
-  const geo=new T.BufferGeometry();
-  geo.setAttribute('position',new T.InterleavedBufferAttribute(buf,3,0));
-  geo.setAttribute('strength',new T.InterleavedBufferAttribute(buf,1,3));
-  geo.setDrawRange(0,0);
-  const mat=new T.ShaderMaterial({
-    uniforms:{size:{value:2},alpha:{value:1},mode:{value:0},low:{value:-2},high:{value:4},tint:{value:new T.Color()}},
-    vertexShader: [
-      'attribute float strength; uniform float size, low, high, mode; uniform vec3 tint; varying vec3 rgb;',
-      'void main(){',
-      'float h=clamp(((mode<0.5?position.z:strength)-low)/max(high-low,0.0001),0.0,1.0);',
-      'vec3 cold=mix(vec3(.30,.41,1.),vec3(.13,.72,1.),smoothstep(.0,.25,h));',
-      'vec3 warm=mix(vec3(.99,.87,.37),vec3(1.,.42,.26),smoothstep(.75,1.,h));',
-      'rgb=mix(mix(cold,vec3(.13,.91,.68),smoothstep(.25,.5,h)),warm,smoothstep(.5,.75,h));',
-      'if(mode>1.5) rgb=tint;',
-      'gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);gl_PointSize=size;}'
-    ].join('\n'),
-    fragmentShader:'varying vec3 rgb; uniform float alpha; void main(){gl_FragColor=vec4(rgb,alpha);}'
-  });
-  const points=new T.Points(geo,mat);
-  points.frustumCulled=false;
-  return points;
-}
-
 function markerObject(m) {
   const g=new T.Group(), color=new T.Color(...m.color);
   const [sx,sy,sz]=m.scale, points=m.points.map(p=>new V(...p));
@@ -127,144 +91,271 @@ function markerObject(m) {
   return g;
 }
 
+
+const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+const xyz=p=>new V(+p?.X||0,+p?.Y||0,+p?.Z||0);
+const tuple=v=>({X:v.x,Y:v.y,Z:v.z});
+const rgb=s=>new T.Color(...(String(s||'255;255;255').split(';').map(v=>clamp(+v||0,0,255)/255)));
+const fixed='<Fixed Frame>';
+const typeOf=d=>(d.Class||'').split('/').pop();
+const topicKey=t=>t==='Image'?'Image Topic':t.startsWith('Marker')?'Marker Topic':'Topic';
+const topicOf=d=>String(d[topicKey(typeOf(d))]||'').trim().replace(/^([^/])/,'/$1');
+const cloudTypes=['PointCloud2','PointCloud','LaserScan'];
+function frameTransform(name) {
+  return matrix(!name||name===fixed?null:state.transforms[name.replace(/^\//,'')]);
+}
+function axes(length,radius=.04,opacity=1) {
+  const g=new T.Group();
+  for(const [axis,color] of [['x',0xff0000],['y',0x00ff00],['z',0x0000ff]]) {
+    const m=new T.Mesh(new T.CylinderGeometry(radius,radius,length,10),
+      new T.MeshLambertMaterial({color,transparent:opacity<1,opacity}));
+    m.position[axis]=length/2;
+    if(axis==='x')m.rotation.z=Math.PI/2;
+    if(axis==='z')m.rotation.x=Math.PI/2;
+    g.add(m);
+  }
+  return g;
+}
+function gridGeometry(d) {
+  const g=new T.Group(),n=clamp(d['Plane Cell Count']|0,1,1000),z=clamp(d['Normal Cell Count']|0,0,100);
+  const size=d['Cell Size'],r=size*n/2,p=[];
+  for(let k=0;k<=z;k++){
+    const h=(k-z/2)*size;
+    for(let i=0;i<=n;i++){
+      const v=i*size-r;
+      p.push(-r,v,h,r,v,h,v,-r,h,v,r,h);
+      if(z&&k===0&&n<=150)for(let j=0;j<=n;j++)p.push(v,j*size-r,h,v,j*size-r,-h);
+    }
+  }
+  const geo=new T.BufferGeometry();
+  geo.setAttribute('position',new T.Float32BufferAttribute(p,3));
+  const obj=new T.LineSegments(geo,new T.LineBasicMaterial({color:rgb(d.Color),opacity:d.Alpha,transparent:true,depthWrite:false}));
+  if(d.Plane==='XZ')obj.rotation.x=Math.PI/2;
+  if(d.Plane==='YZ')obj.rotation.y=Math.PI/2;
+  obj.position.copy(xyz(d.Offset));
+  g.add(obj);return g;
+}
+
+function pointMaterial(d) {
+  const u={};
+  for(const k of ['mode','size','pixels','opacity','lo','hi','axis','fixedAxis','invert','rainbow','sphere','tint','minCol','maxCol'])u[k]={value:0};
+  return new T.ShaderMaterial({
+    uniforms:u,vertexShader:`
+    attribute float strength;
+    uniform float mode,size,pixels,lo,hi,axis,fixedAxis,invert,rainbow;
+    uniform vec3 tint,minCol,maxCol;
+    varying vec3 outColor;
+    void main() {
+      vec3 coord=fixedAxis>.5?(modelMatrix*vec4(position,1.)).xyz:position;
+      float val=axis<0.?strength:(axis<.5?coord.x:(axis<1.5?coord.y:coord.z));
+      float t=clamp((val-lo)/max(hi-lo,0.00001),0.,1.);
+      float h=(invert>.5?1.-t:t)*5.;
+      vec3 ramp=clamp(vec3(max(h-4.,2.-h),2.-abs(h-2.),2.-abs(h-4.)),0.,1.);
+      outColor=mode<.5?tint:(rainbow>.5?ramp:mix(minCol,maxCol,t));
+      if(mode>2.5)outColor=mod(floor(strength/vec3(65536.,256.,1.)),256.)/255.;
+      gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
+      gl_PointSize=max(1.,size*(pixels>0.?1.:projectionMatrix[1][1]*(-pixels)/gl_Position.w));
+    }`,
+    fragmentShader:`
+    uniform float opacity,sphere,pixels; varying vec3 outColor;
+    void main(){
+      vec2 q=gl_PointCoord*2.-1.;
+      float v=1.-dot(q,q);
+      if((sphere>.5||pixels>0.)&&v<0.)discard;
+      gl_FragColor=vec4(outColor*(sphere>.5?.45+.55*sqrt(max(v,0.)):1.),opacity);
+    }`
+  });
+}
+function pointStyle(layer) {
+  const d=layer.data,mat=layer.material,mode=d['Color Transformer'];
+  const axisMode=mode==='AxisColor',pixel=d.Style==='Points';
+  const axis=axisMode?'XYZ'.indexOf(d.Axis||'Z'):['x','y','z'].indexOf(d['Channel Name']);
+  const bounds=d['Autocompute Value Bounds'];
+  const auto=axisMode?bounds?.Value!==false:d['Autocompute Intensity Bounds']!==false;
+  const range=layer.range||[0,1];
+  const props={mode:({FlatColor:0,Intensity:1,AxisColor:2,RGB8:3})[mode]??0,axis,
+    size:(pixel?d['Size (Pixels)']:d['Size (m)'])*view.renderer.getPixelRatio(),pixels:pixel?1:-view.h/2,opacity:d.Alpha,
+    fixedAxis:+(axisMode&&d['Use Fixed Frame']!==false),
+    tint:rgb(d.Color),sphere:+(d.Style==='Spheres'),rainbow:+(axisMode||d['Use rainbow']!==false),
+    minCol:rgb(d['Min Color']),maxCol:rgb(d['Max Color']),invert:+(!axisMode&&!!d['Invert Rainbow']),
+    lo:auto?range[0]:axisMode?bounds['Min Value']:d['Min Intensity'],
+    hi:auto?range[1]:axisMode?bounds['Max Value']:d['Max Intensity']};
+  for(const [key,val] of Object.entries(props))mat.uniforms[key].value=val;
+  mat.transparent=d.Alpha<1;mat.depthWrite=!mat.transparent;
+}
+
 class Display {
-  constructor(view,cfg) {
-    this.view=view; this.cfg=cfg;
-    this.group=new T.Group();view.scene.add(this.group);
+  constructor(data){
+    this.data=data;this.type=typeOf(data);this.group=new T.Group();
+    this.cloud=cloudTypes.includes(this.type);this.stats={};this.seq=0;
+    this.enabled=true;this.count=0;this.stamp=0;
+    if(this.type==='Image'){
+      this.dock=document.createElement('section');this.dock.className='dock imagePanel';
+      this.dock.innerHTML='<header>'+icon('Image')+'<span></span><button>×</button></header><canvas></canvas>';
+      this.dock.querySelector('button').onclick=()=>{data.Enabled=data.Value=false;syncLayers();renderDisplays()};
+      $('leftDock').append(this.dock);
+    }
+    view.scene.add(this.group);
     this.reset();
   }
   reset() {
+    this.seq=0;this.stamp=0;this.stats={};this.count=0;this.range=null;
+    this.previous=null;this.tfObjects=new Map();
     clearGroup(this.group);
-    this.scan=this.map=this.robot=this.line=this.mapImage=this.sample=null;
-    this.head=this.count=this.seq=this.stamp=this.trailCount=0;
-    this.stats={};this.view.dirty=true;
+    this.material=this.cloud?pointMaterial(this.data):null;
+    if(this.type==='Grid')this.group.add(gridGeometry(this.data));
+    if(this.type==='Axes')this.group.add(axes(this.data.Length,this.data.Radius));
+    this.updateTF();
   }
-  remove() {this.reset();this.view.scene.remove(this.group)}
+  destroy(){
+    this.dock?.remove();
+    clearGroup(this.group);this.material?.dispose();view.scene.remove(this.group);
+  }
+  async image(m,buffer,offset){
+    const c=this.dock.querySelector('canvas'),ctx=c.getContext('2d');
+    if(m.mime){
+      const b=await createImageBitmap(new Blob([new Uint8Array(buffer,offset,m.length)],{type:m.mime}));
+      if(this.seq===m.seq){c.width=b.width;c.height=b.height;ctx.drawImage(b,0,0)}
+      b.close();
+    }else{
+      c.width=m.width;c.height=m.height;
+      ctx.putImageData(new ImageData(new Uint8ClampedArray(buffer,offset,m.length),m.width,m.height),0,0);
+    }
+  }
+  updateTF(){
+    const d=this.data;
+    if(['Grid','Axes'].includes(this.type)){
+      applyPose(this.group,frameTransform(d['Reference Frame']));
+    }
+    if(this.type!=='TF')return;
+    for(const [name,g] of this.tfObjects){
+      if(!Object.hasOwn(state.transforms,name)){dispose(g);this.tfObjects.delete(name)}
+    }
+    for(const [name,tf] of Object.entries(state.transforms)){
+      if(!this.tfObjects.has(name)){
+        const g=new T.Group();
+        if(d['Show Axes'])g.add(axes(.5,.035));
+        if(d['Show Names']){const text=textSprite(name,'#ffffff',.2);text.position.z=.58;g.add(text)}
+        this.group.add(g);this.tfObjects.set(name,g);
+      }
+      const g=this.tfObjects.get(name);applyPose(g,matrix(tf));g.scale.setScalar(d['Marker Scale']);
+    }
+  }
   style() {
-    const c=this.cfg;
-    this.group.visible=c.enabled;
-    for(const obj of [this.map,this.scan]) {
-      if(!obj) continue;
-      const live=obj===this.scan, u=obj.material.uniforms;
-      obj.visible=live?c.live:c.accumulate;
-      u.tint.value.set(live&&c.accumulate?c.liveColor:c.color);
-      u.mode.value=live&&c.accumulate?2:({height:0,intensity:1,flat:2})[c.mode];
-      u.low.value=c.mode==='height'?c.minZ:c.minI;
-      u.high.value=c.mode==='height'?c.maxZ:c.maxI;
-      u.size.value=(c.size+(live&&c.accumulate?1:0))*this.view.renderer.getPixelRatio();
-      u.alpha.value=c.alpha;
-      obj.material.transparent=c.alpha<1;
-      obj.material.depthWrite=c.alpha>=1;
-    }
-    if(this.line){this.line.visible=c.trail!==false;this.line.material.color.set(c.color)}
-    if(this.robot){
-      this.robot.scale.setScalar(c.scale);
-      this.robot.children[0].traverse(o=>{if(o.material)o.material.color.set(c.color)});
-      if(this.robot.children[1])this.robot.children[1].visible=c.axes;
-    }
-    if(this.mapImage)this.mapImage.material.opacity=c.alpha;
-    this.view.dirty=true;
+    if(this.cloud){
+      if(this.group.children.length)this.bounds(this.group.children.at(-1));
+      pointStyle(this);this.prune();
+    }else this.reset();
   }
-  addCloud(a,m) {
-    transformPoints(a,4,m.tf);
-    const c=this.cfg, n=a.length/4;
-    this.intensity=m.intensity;
-    if(!this.scan) {
-      this.scan=cloudObject(24000);
-      this.scan.renderOrder=2;this.group.add(this.scan);
+  bounds(obj) {
+    const d=this.data,a=obj.geometry.attributes.position.data.array;
+    const channel=['x','y','z'].indexOf(d['Channel Name']);
+    const axis=d['Color Transformer']==='AxisColor';
+    const i=axis?Math.max(0,'XYZ'.indexOf(d.Axis)):channel>=0?channel:3;
+    const e=axis&&d['Use Fixed Frame']?obj.matrix.elements:null;
+    let lo=Infinity,hi=-Infinity;
+    for(let j=0;j<a.length;j+=4){
+      const value=e?a[j]*e[i]+a[j+1]*e[4+i]+a[j+2]*e[8+i]+e[12+i]:a[j+i];
+      lo=Math.min(lo,value);hi=Math.max(hi,value);
     }
-    if(n)put(this.scan.geometry.attributes.position.data,a,0);
-    this.scan.geometry.setDrawRange(0,n);
-    if(c.accumulate&&n) {
-      if(!this.map || this.map.geometry.attributes.position.count!==c.cap) {
-        if(this.map)dispose(this.map);
-        this.map=cloudObject(c.cap);this.group.add(this.map);this.count=this.head=0;
-      }
-      const buf=this.map.geometry.attributes.position.data;
-      const k=Math.min(c.cap-this.head,n);
-      put(buf,a.subarray(0,k*4),this.head*4);
-      if(k<n)put(buf,a.subarray(k*4),0);
-      this.head=(this.head+n)%c.cap;
-      this.count=Math.min(c.cap,this.count+n);
-      this.map.geometry.setDrawRange(0,this.count);
+    this.range=a.length?[lo,hi]:[0,1];
+    if(d['Autocompute Intensity Bounds']&&d['Color Transformer']==='Intensity'){
+      [d['Min Intensity'],d['Max Intensity']]=this.range;
     }
-    this.style();
   }
-  addPose(mat) {
-    const c=this.cfg;
-    if(!this.robot) {
-      this.robot=new T.Group();
-      if(c.kind==='point')this.robot.add(new T.Mesh(new T.SphereGeometry(.11,14,10),new T.MeshBasicMaterial({color:c.color})));
-      else this.robot.add(arrow(c.color),new T.AxesHelper(.52));
-      this.line=polyline(new Float32Array(40000*3),c.color);
-      this.line.frustumCulled=false;this.line.geometry.setDrawRange(0,0);
-      this.group.add(this.line,this.robot);
-    }
-    applyPose(this.robot,mat);
-    const g=this.line.geometry, buf=g.attributes.position, p=this.robot.position;
-    let n=this.trailCount;
-    if(!n||new V().fromArray(buf.array,3*n-3).distanceToSquared(p)>.0004) {
-      if(n===buf.count) {
-        buf.array.copyWithin(0,60000);n=20000;
-        buf.updateRange.offset=0;buf.updateRange.count=60000;
-      }
-      put(buf,p.toArray(),n*3);this.trailCount=n+1;
-      g.setDrawRange(0,n+1);
-    }
-    this.style();
+  dropCloud(){
+    const p=this.group.children[0];
+    this.count-=p.geometry.attributes.position.count;
+    this.group.remove(p);p.geometry.dispose();
   }
-  addGrid(m,bytes) {
-    clearGroup(this.group);
-    const a=new Uint8Array(m.w*m.h*4);
-    bytes.forEach((v,i)=>{
-      const c=v>100?92:Math.round(232-v*2.2);
-      a[i*4]=c;a[i*4+1]=c+6;a[i*4+2]=c+10;a[i*4+3]=v>100?70:255;
-    });
-    const tex=new T.DataTexture(a,m.w,m.h,T.RGBAFormat);
-    tex.needsUpdate=true;
-    const w=m.w*m.res,h=m.h*m.res;
-    this.mapImage=new T.Mesh(new T.PlaneGeometry(w,h).translate(w/2,h/2,0),
-      new T.MeshBasicMaterial({map:tex,side:T.DoubleSide,transparent:true,opacity:this.cfg.alpha,depthWrite:false}));
-    applyPose(this.mapImage,matrix(m.tf).multiply(matrix(m.pose)));
-    this.group.add(this.mapImage);
+  prune(){
+    const c=this.group.children;
+    if(!this.cloud)return;
+    const seconds=this.data['Decay Time'];
+    while(c.length&&((seconds===0?c.length>1:state.ros-c[0].userData.time>seconds)||this.count>1600000||c.length>500))this.dropCloud();
+  }
+  points(a,m){
+    const d=this.data;
+    if(!this.count&&d['Color Transformer']==='Intensity'&&!m.intensity){
+      d['Color Transformer']=m.rgb?'RGB8':'AxisColor';
+    }
+    const buf=new T.InterleavedBuffer(a,4),geo=new T.BufferGeometry();
+    geo.setAttribute('position',new T.InterleavedBufferAttribute(buf,3,0));
+    geo.setAttribute('strength',new T.InterleavedBufferAttribute(buf,1,3));
+    const obj=new T.Points(geo,this.material);
+    // Preserve the original coordinates for sensor-frame channel colouring.
+    if(m.tf)applyPose(obj,matrix(m.tf));
+    obj.updateMatrixWorld();
+    this.bounds(obj);pointStyle(this);
+    obj.frustumCulled=false;obj.userData.time=state.ros;
+    this.count+=a.length/4;this.group.add(obj);this.prune();
+  }
+  addPose(p) {
+    const d=this.data,pose=new T.Group();
+    applyPose(pose,p);
+    const prev=this.previous;
+    if(this.type==='Odometry'&&prev&&prev.position.distanceTo(pose.position)<d['Position Tolerance']&&
+       prev.quaternion.angleTo(pose.quaternion)<d['Angle Tolerance'])return;
+    const shape=d.Shape||{},color=rgb(shape.Color||d.Color||'255; 25; 0');
+    if(this.type==='PointStamped'){
+      pose.add(new T.Mesh(new T.SphereGeometry(d.Radius,14,10),new T.MeshBasicMaterial({color,transparent:true,opacity:d.Alpha})));
+    }else if((shape.Value||shape)==='Axes'){
+      pose.add(axes(shape['Axes Length']??d['Axes Length']??1,shape['Axes Radius']??d['Axes Radius']??.05));
+    }else{
+      pose.add(arrow(color,shape));
+    }
+    this.group.add(pose);this.previous=pose;
+    const keep=this.type==='Odometry'?(d.Keep||5000):(d['History Length']||1);
+    while(this.group.children.length>Math.min(keep,5000))dispose(this.group.children[0]);
   }
   receive(m,buffer,offset) {
-    if(m.stamp && this.stamp && m.stamp<this.stamp-.05)this.reset();
-    this.stamp=m.stamp;this.seq=m.seq;this.sample=m;
-    const data=()=>new Float32Array(buffer,offset,m.length/4);
-    switch(this.cfg.kind) {
-      case 'cloud': this.addCloud(data(),m);break;
-      case 'pose': case 'point': this.addPose(matrix(m.tf).multiply(matrix(m.pose)));break;
-      case 'path': {
-        clearGroup(this.group);
-        const a=data();transformPoints(a,3,m.tf);
-        this.line=polyline(a,this.cfg.color);
-        this.group.add(this.line);break;
-      }
-      case 'poses': {
-        clearGroup(this.group);
-        const a=data(),tf=matrix(m.tf);
-        const lines=new Float32Array(a.length/7*6);
-        for(let j=0;j<a.length/7;j++){
-          const mat=tf.clone().multiply(matrix(a.subarray(7*j,7*j+7)));
-          new V().applyMatrix4(mat).toArray(lines,6*j);
-          new V(.38,0,0).applyMatrix4(mat).toArray(lines,6*j+3);
-        }
-        this.line=new T.LineSegments(new T.BufferGeometry().setAttribute('position',new T.BufferAttribute(lines,3)),
-          new T.LineBasicMaterial({color:this.cfg.color}));
-        this.group.add(this.line);break;
-      }
-      case 'marker':
-        clearGroup(this.group);
-        for(const item of m.markers)this.group.add(markerObject(item));
-        break;
-      case 'grid':this.addGrid(m,new Uint8Array(buffer,offset,m.length));break;
+    if(m.stamp&&this.stamp&&m.stamp<this.stamp-.05)this.reset();
+    this.seq=m.seq;this.stamp=m.stamp;
+    const d=this.data;
+    // Transforms vary by fixed frame. Duplicate displays share transport, not buffers.
+    const data=()=>new Float32Array(buffer,offset,m.length/4).slice();
+    if(this.type==='Image'){this.image(m,buffer,offset).catch(e=>this.stats.error=e.message);return}
+    if(this.cloud){this.points(data(),m);return}
+    if(m.pose&&this.type!=='Map'){this.addPose(matrix(m.tf).multiply(matrix(m.pose)));return}
+    if(this.type==='Path'||this.type==='Polygon'){
+      const a=data();transformPoints(a,3,m.tf);
+      const line=polyline(a,rgb(d.Color));line.position.copy(xyz(d.Offset));
+      line.material.transparent=true;line.material.opacity=d.Alpha??1;
+      this.group.add(line);
+      while(this.group.children.length>(d['Buffer Length']||1))dispose(this.group.children[0]);
+      return;
     }
-    this.view.dirty=true;
+    clearGroup(this.group);
+    if(this.type==='GridCells'){
+      const a=data(),base=matrix(m.tf);
+      const cells=new T.InstancedMesh(new T.PlaneGeometry(m.width,m.height),
+        new T.MeshBasicMaterial({side:T.DoubleSide,color:rgb(d.Color),opacity:d.Alpha,transparent:true}),a.length/3);
+      for(let i=0;i<a.length;i+=3)cells.setMatrixAt(i/3,base.clone().multiply(new T.Matrix4().makeTranslation(a[i],a[i+1],a[i+2])));
+      this.group.add(cells);
+    }
+    if(this.type==='PoseArray'){
+      const a=data(),tf=matrix(m.tf),lines=new Float32Array(a.length/7*6);
+      for(let i=0;i<a.length/7;i++){
+        const mat=tf.clone().multiply(matrix(a.subarray(7*i,7*i+7)));
+        new V().applyMatrix4(mat).toArray(lines,6*i);
+        new V(d['Arrow Length']||.3,0,0).applyMatrix4(mat).toArray(lines,6*i+3);
+      }
+      this.group.add(new T.LineSegments(new T.BufferGeometry().setAttribute('position',new T.BufferAttribute(lines,3)),new T.LineBasicMaterial({color:rgb(d.Color)})));
+    }
+    if(m.markers)for(const item of m.markers)this.group.add(markerObject(item));
+    if(this.type==='Map'){
+      const a=new Uint8Array(m.w*m.h*4);
+      new Uint8Array(buffer,offset,m.length).forEach((v,i)=>{
+        const c=255-Math.round(2.55*v);
+        a.set(v>100?[112,137,144,255]:[c,c,c,255],4*i);
+      });
+      const tex=new T.DataTexture(a,m.w,m.h,T.RGBAFormat);
+      tex.needsUpdate=true;
+      const w=m.w*m.res,h=m.h*m.res;
+      const obj=new T.Mesh(new T.PlaneGeometry(w,h).translate(w/2,h/2,0),
+        new T.MeshBasicMaterial({map:tex,side:T.DoubleSide,transparent:true,opacity:d.Alpha,depthWrite:false}));
+      applyPose(obj,matrix(m.tf).multiply(matrix(m.pose)));
+      this.group.add(obj);
+    }
   }
-  get points() {
-    if(this.cfg.kind!=='cloud'||!this.cfg.enabled)return 0;
-    return this.map?.visible?this.count:this.scan?.geometry.drawRange.count||0;
-  }
-  get clouds() {return [this.map,this.scan].filter(o=>o&&o.visible&&this.group.visible)}
 }

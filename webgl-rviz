@@ -15,7 +15,7 @@ from webgl_rviz_browser import show_viewer
 
 
 def viewer_running(port):
-    # The local FAST-LIO integration and standalone viewer share this endpoint.
+    # Do not reconnect to a server that uses a different browser protocol.
     with socket.socket() as probe:
         probe.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
         try:
@@ -29,7 +29,7 @@ def viewer_running(port):
         response = conn.getresponse()
         if response.status == 200:
             info = json.loads(response.read(2**20))
-            if isinstance(info,dict) and {'boot','topics','frames','master'} <= info.keys():
+            if isinstance(info,dict) and info.get('classic') is True:
                 return True
     except (OSError,ValueError,http.client.HTTPException):
         pass
@@ -39,13 +39,20 @@ def viewer_running(port):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Open Web RViz for ROS 1. Run rviz-native for native .rviz files.')
-    parser.add_argument('--port',type=int,default=8765,help='HTTP port on 127.0.0.1 (default: 8765)')
+    parser = argparse.ArgumentParser(description='Open RViz Classic in a WebGL browser.')
+    parser.add_argument('--port',type=int,default=8766,help='HTTP port on 127.0.0.1 (default: 8766)')
+    parser.add_argument('-d','--display-config',type=Path,help='Open an RViz configuration at startup')
     parser.add_argument('--no-browser',action='store_true',help='Print the URL without opening a browser')
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error('port must be between 1 and 65535')
+    if args.display_config:
+        if not args.display_config.is_file():
+            parser.error('Config not found: '+str(args.display_config))
+        os.environ['WEBGL_RVIZ_CONFIG'] = str(args.display_config.resolve())
     if viewer_running(args.port):
+        if args.display_config:
+            parser.error('RViz is already running. Use File > Open Config or choose another --port.')
         print('Reusing the running Web RViz service.',flush=True)
         show_viewer(args.port,not args.no_browser)
         return

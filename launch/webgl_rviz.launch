@@ -1,8 +1,10 @@
 <launch>
-  <arg name="port" default="8765" />
+  <arg name="port" default="8766" />
+  <arg name="config" default="" />
   <arg name="open_browser" default="true" />
   <node pkg="webgl_rviz" type="webgl_rviz_node.py" name="webgl_rviz_$(arg port)" output="screen">
     <param name="port" type="int" value="$(arg port)" />
+    <param name="config" type="str" value="$(arg config)" />
     <param name="open_browser" type="bool" value="$(arg open_browser)" />
   </node>
 </launch>
