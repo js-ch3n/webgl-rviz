@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Web RViz · ROS 1</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <div class="brand">
+    <svg width="31" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
+      <path d="m16 2 13 7-13 7L3 9z" fill="#56dfc6" fill-opacity=".15"/><path d="m3 15 13 7 13-7M3 21l13 7 13-7"/>
+      <path d="M16 10v17"/><circle cx="16" cy="9" r="2" fill="#5ae5c7"/>
+    </svg>
+    <strong>Web RViz</strong><span class="badge">ROS 1</span>
+    <button id="togglePanel" title="显示或收起侧栏 [ Tab ]" data-icon="panel" class="square"></button>
+  </div>
+  <nav>
+    <button id="move" data-icon="cursor" title="移动视角 [Esc]" class="on"><span>移动</span></button>
+    <button id="pick" data-icon="target" title="选点 [P]"><span>选点</span></button>
+    <button id="measure" data-icon="ruler" title="测距 [M]"><span>测距</span></button>
+    <i></i>
+    <button id="fit" data-icon="fit" title="适应全部数据 [F]"><span>全览</span></button>
+    <button id="center" data-icon="home" title="视角复位 [R]"><span>复位</span></button>
+    <i></i>
+    <button id="pause" data-icon="pause" title="暂停或继续显示 [空格]"><span>暂停</span></button>
+    <button id="clear" data-icon="erase" title="清空显示缓存，保留订阅"><span>清空</span></button>
+  </nav>
+  <div id="connection"><em></em><span>连接中</span></div>
+  <button class="square" data-icon="full" id="full" title="切换全屏"></button>
+</header>
+<main>
+  <aside>
+    <div class="asideTitle">
+      <div><b>显示</b><span id="layerCount"></span></div>
+      <button class="primary" id="add" data-icon="plus" title="从 ROS 话题添加图层 [A]">添加话题</button>
+    </div>
+    <div id="scroll">
+      <section class="global">
+        <label class="field"><span>固定坐标系</span><div class="combo"><input list="frames" id="fixed" spellcheck="false" autocomplete="off" title="Fixed Frame · 输入坐标系后按回车" maxlength="180"><button id="framePicker" class="square" data-icon="down" title="选择坐标系"></button></div></label>
+        <datalist id="frames"></datalist>
+        <div id="frameList" hidden></div>
+        <div class="checks">
+          <label><input type="checkbox" id="grid">网格</label>
+          <label><input type="checkbox" id="axes">坐标轴</label>
+          <label><input type="checkbox" id="tf">TF</label>
+          <select id="spacing" title="网格间距"><option value="0.1">0.1 m</option><option value="0.5">0.5 m</option><option value="1">1 m</option><option value="2">2 m</option><option value="5">5 m</option><option value="10">10 m</option></select>
+        </div>
+        <div id="tfInfo" hidden></div>
+      </section>
+      <div class="sectionTitle">话题图层 <span id="sum"></span></div>
+      <div id="layers"></div>
+    </div>
+    <div class="asideFoot">
+      <button id="settings" data-icon="sliders">显示设置</button>
+      <button id="help" data-icon="help" title="操作说明和快捷键">帮助</button>
+    </div>
+  </aside>
+  <section id="stage">
+    <div id="surface"></div>
+    <div id="views">
+      <div class="bar" id="modes">
+        <button data-mode="orbit" data-icon="cube" title="轨道视角 [1]">轨道</button>
+        <button data-mode="top" title="正交俯视 [2]">俯视</button>
+        <button data-mode="front" title="正交正视 [3]">正视</button>
+        <button data-mode="side" title="正交侧视 [4]">侧视</button>
+        <button class="square" id="more" data-icon="down" title="更多视角和收藏"></button>
+      </div>
+      <div class="bar"><button id="follow" data-icon="follow" title="跟随位姿 [5]">跟随</button><button class="square" id="targets" data-icon="down" title="选择跟随话题"></button></div>
+    </div>
+    <div id="viewMenu" class="popup" hidden>
+      <div class="mini">更多视角</div>
+      <div class="choiceGrid">
+        <button data-mode="back">后视</button><button data-mode="left">左视</button>
+        <button data-mode="bottom">仰视</button><button data-mode="ego">第一人称</button>
+      </div>
+      <div class="mini">收藏视角</div>
+      <div id="bookmarks"></div>
+      <form id="saveView"><input placeholder="视角名称" maxlength="24" required><button class="primary" title="保存当前相机位置">保存</button></form>
+    </div>
+    <div id="targetMenu" class="popup" hidden></div>
+    <canvas id="compass" width="228" height="228" title="点击坐标轴切换视角"></canvas>
+    <div class="bar vertical" id="zoom">
+      <button id="in" class="square" title="放大 [+]" data-icon="plus"></button>
+      <button id="out" class="square" title="缩小 [-]" data-icon="minus"></button>
+    </div>
+    <div id="empty" hidden></div>
+    <div id="hint" hidden></div>
+    <div id="notice" hidden></div>
+    <div id="measureLabel" hidden></div>
+    <div id="bottom">
+      <div id="scale"><span></span><div></div></div>
+      <div id="coords"></div>
+    </div>
+  </section>
+</main>
+<footer>
+  <span id="modeText"></span>
+  <span class="usage" id="usage"></span>
+  <div id="counts"></div><i></i><div id="fps" title="实际重绘频率，静止时自动停止渲染"></div>
+</footer>
+<dialog id="topicDialog">
+  <div class="row"><h2 id="topicTitle">添加话题</h2><button class="square" data-icon="x" data-close title="关闭"></button></div>
+  <div class="row filters"><div class="search" data-icon="search"><input id="query" type="search" placeholder="搜索话题或消息类型" autocomplete="off"></div>
+    <select id="filter" title="筛选类型"><option value="">全部类型</option><option value="cloud">点云与扫描</option><option value="pose">位姿与里程计</option><option value="path">路径</option><option value="marker">标记</option><option value="grid">栅格地图</option><option value="tf">TF</option><option value="info">消息监视</option></select>
+    <button class="square" id="refresh" data-icon="refresh" title="刷新话题"></button>
+  </div>
+  <div id="topicList"></div>
+  <div class="row actions"><small id="topicCount"></small><button data-close>取消</button><button class="primary" id="confirm">添加</button></div>
+</dialog>
+<dialog id="options">
+  <div class="row"><h2>显示设置</h2><button data-close class="square" data-icon="x" title="关闭"></button></div>
+  <label class="field">渲染上限<select id="speed"><option value="20">20 FPS</option><option value="30">30 FPS</option><option value="60">60 FPS</option><option value="120">120 FPS</option></select></label>
+  <label class="field">背景色<input type="color" id="bg"></label>
+  <label class="field">高分辨率渲染<input id="hidpi" type="checkbox"></label>
+  <label class="field">显示坐标指示器<input id="showGizmo" type="checkbox"></label>
+  <p>图层、显示参数和收藏视角自动保存在本机浏览器。清空显示缓存只影响当前页面。</p>
+  <div class="row actions"><button id="defaults" data-icon="refresh">恢复默认图层和设置</button><button class="primary" data-close>完成</button></div>
+</dialog>
+<dialog id="guide">
+  <div class="row"><h2>操作说明</h2><button data-close class="square" data-icon="x" title="关闭"></button></div>
+  <p>点击「添加话题」从 ROS 中选择数据。取消勾选会停订该图层，点击图层名可调整样式、切换话题或移除。右侧圆点表示最近的接收状态。</p>
+  <p>不同坐标系通过 TF 按消息时间转换。若提示无 TF，点击提示切换固定坐标系。切换会清空旧坐标系中的数据。原始 Livox 点云建议只看当前帧。</p>
+  <p>轨道视角用左键旋转、右键平移、滚轮缩放。正交视角可直接拖动平移。双击场景聚焦，点坐标指示器切换视角。测距优先吸附点云，否则取参考平面上的点。</p>
+  <div class="keys">
+    <kbd>A</kbd> 添加话题 <kbd>Tab</kbd> 显示面板
+    <kbd>1 – 4</kbd> 切换视角 <kbd>5</kbd> 跟随
+    <kbd>F</kbd> 全览 <kbd>R</kbd> 复位
+    <kbd>P</kbd> 选点 <kbd>M</kbd> 测距
+    <kbd>Space</kbd> 暂停显示 <kbd>Esc</kbd> 移动工具
+  </div>
+  <p>暂停只冻结画面，ROS 和录包仍继续运行。当前页面只读取 ROS 数据。</p>
+  <p>每帧点云最多采样 24,000 点。多路点云或高速回放时，可以在图层中进一步抽稀。图层 Hz 是消息接收频率，右下角 FPS 是实际重绘频率。</p>
+</dialog>
+<script src="/three.min.js"></script>
+<script src="/OrbitControls.js"></script>
+<script src="/viewer.js"></script>
+<script src="/camera.js"></script>
+<script src="/app.js"></script>
+<script src="/runtime.js"></script>
+</body></html>

@@ -1,0 +1,69 @@
+#!/usr/bin/python3
+"""Run from a clone, without installing the package or editing ROS setup files."""
+import argparse
+import http.client
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import sys
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT/'scripts'))
+from webgl_rviz_browser import show_viewer
+
+
+def viewer_running(port):
+    # The local FAST-LIO integration and standalone viewer share this endpoint.
+    with socket.socket() as probe:
+        probe.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+        try:
+            probe.bind(('127.0.0.1',port))
+            return False
+        except OSError:
+            pass
+    conn = http.client.HTTPConnection('127.0.0.1',port,timeout=2)
+    try:
+        conn.request('GET','/api/topics')
+        response = conn.getresponse()
+        if response.status == 200:
+            info = json.loads(response.read(2**20))
+            if isinstance(info,dict) and {'boot','topics','frames','master'} <= info.keys():
+                return True
+    except (OSError,ValueError,http.client.HTTPException):
+        pass
+    finally:
+        conn.close()
+    raise SystemExit('Port %d is busy. Choose a different port with --port.' % port)
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Open Web RViz for ROS 1. Run rviz-native for native .rviz files.')
+    parser.add_argument('--port',type=int,default=8765,help='HTTP port on 127.0.0.1 (default: 8765)')
+    parser.add_argument('--no-browser',action='store_true',help='Print the URL without opening a browser')
+    args = parser.parse_args()
+    if not 1 <= args.port <= 65535:
+        parser.error('port must be between 1 and 65535')
+    if viewer_running(args.port):
+        print('Reusing the running Web RViz service.',flush=True)
+        show_viewer(args.port,not args.no_browser)
+        return
+    if not shutil.which('roslaunch') or os.environ.get('ROS_VERSION') != '1':
+        parser.error('Source the ROS 1 environment first: source /opt/ros/noetic/setup.bash')
+    # Set the search path only for this process and its children.
+    paths = [str(ROOT),os.environ.get('ROS_PACKAGE_PATH','')]
+    os.environ['ROS_PACKAGE_PATH'] = os.pathsep.join(p for p in paths if p)
+    # WSL mirrored networking can silently drop connections to a stopped master.
+    # Bound roslaunch's initial XML-RPC probe. The viewer runs in a child process.
+    # Some Noetic substitutions read sys.argv directly when resolving launch args.
+    sys.argv = ['roslaunch',str(ROOT/'launch'/'webgl_rviz.launch'),
+                'port:='+str(args.port),
+                'open_browser:='+('false' if args.no_browser else 'true')]
+    import roslaunch
+    socket.setdefaulttimeout(3.0)
+    roslaunch.main()
+
+
+if __name__ == '__main__':
+    main()

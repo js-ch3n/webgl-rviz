@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.venv/
+.vscode/
+.idea/
+.catkin_tools/
+build/
+devel/
+install/
+logs/
+*.bag
+*.bag.active
+*.pcd
+.DS_Store
