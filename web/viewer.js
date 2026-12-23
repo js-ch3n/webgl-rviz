@@ -248,7 +248,7 @@ class Display {
     }else this.reset();
   }
   bounds(obj) {
-    const d=this.data,a=obj.geometry.attributes.position.data.array;
+    const d=this.data,a=obj.geometry.attributes.position.data.array.subarray(0,obj.geometry.drawRange.count*4);
     const channel=['x','y','z'].indexOf(d['Channel Name']);
     const axis=d['Color Transformer']==='AxisColor';
     const i=axis?Math.max(0,'XYZ'.indexOf(d.Axis)):channel>=0?channel:3;
@@ -265,7 +265,7 @@ class Display {
   }
   dropCloud(){
     const p=this.group.children[0];
-    this.count-=p.geometry.attributes.position.count;
+    this.count-=p.geometry.drawRange.count;view.invalidate();
     this.group.remove(p);p.geometry.dispose();
   }
   prune(){
@@ -279,16 +279,30 @@ class Display {
     if(!this.count&&d['Color Transformer']==='Intensity'&&!m.intensity){
       d['Color Transformer']=m.rgb?'RGB8':'AxisColor';
     }
-    const buf=new T.InterleavedBuffer(a,4),geo=new T.BufferGeometry();
-    geo.setAttribute('position',new T.InterleavedBufferAttribute(buf,3,0));
-    geo.setAttribute('strength',new T.InterleavedBufferAttribute(buf,1,3));
-    const obj=new T.Points(geo,this.material);
-    // Preserve the original coordinates for sensor-frame channel colouring.
-    if(m.tf)applyPose(obj,matrix(m.tf));
+    // Reuse the live GPU allocation even when scan lengths vary.
+    const live=d['Decay Time']===0;
+    let obj=live?this.group.children[0]:null;
+    if(obj&&obj.geometry.attributes.position.count<a.length/4){this.dropCloud();obj=null}
+    if(!obj){
+      const storage=live?new Float32Array(Math.max(4,2**Math.ceil(Math.log2(a.length)))):a.slice();
+      const buf=new T.InterleavedBuffer(storage,4),geo=new T.BufferGeometry();
+      if(live)buf.setUsage(T.DynamicDrawUsage);
+      geo.setAttribute('position',new T.InterleavedBufferAttribute(buf,3,0));
+      geo.setAttribute('strength',new T.InterleavedBufferAttribute(buf,1,3));
+      obj=new T.Points(geo,this.material);
+      this.group.add(obj);
+    }else this.count-=obj.geometry.drawRange.count;
+    if(live){
+      const buf=obj.geometry.attributes.position.data;
+      buf.array.set(a);buf.updateRange.offset=0;buf.updateRange.count=a.length||-1;
+      buf.needsUpdate=true;obj.geometry.boundingSphere=null;
+    }
+    obj.geometry.setDrawRange(0,a.length/4);
+    applyPose(obj,matrix(m.tf));
     obj.updateMatrixWorld();
     this.bounds(obj);pointStyle(this);
     obj.frustumCulled=false;obj.userData.time=state.ros;
-    this.count+=a.length/4;this.group.add(obj);this.prune();
+    this.count+=a.length/4;this.prune();
   }
   addPose(p) {
     const d=this.data,pose=new T.Group();
@@ -309,13 +323,14 @@ class Display {
     while(this.group.children.length>Math.min(keep,5000))dispose(this.group.children[0]);
   }
   receive(m,buffer,offset) {
+    if(this.type!=='Image')view.invalidate();
     if(m.stamp&&this.stamp&&m.stamp<this.stamp-.05)this.reset();
     this.seq=m.seq;this.stamp=m.stamp;
     const d=this.data;
     // Transforms vary by fixed frame. Duplicate displays share transport, not buffers.
     const data=()=>new Float32Array(buffer,offset,m.length/4).slice();
     if(this.type==='Image'){this.image(m,buffer,offset).catch(e=>this.stats.error=e.message);return}
-    if(this.cloud){this.points(data(),m);return}
+    if(this.cloud){this.points(new Float32Array(buffer,offset,m.length/4),m);return}
     if(m.pose&&this.type!=='Map'){this.addPose(matrix(m.tf).multiply(matrix(m.pose)));return}
     if(this.type==='Path'||this.type==='Polygon'){
       const a=data();transformPoints(a,3,m.tf);

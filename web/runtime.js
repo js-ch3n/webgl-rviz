@@ -92,8 +92,9 @@ async function poll(){
     const meta=JSON.parse(decoder.decode(new Uint8Array(bytes,4,n)));
     if(state.boot&&state.boot!==meta.boot){state.base=null;resetScene()}
     state.boot=meta.boot;state.master=meta.master;updateTime(meta);
-    if(meta.axes){
-      state.transforms=meta.axes;lastTf=now;
+    if(meta.axes)lastTf=now;
+    if(meta.axes&&JSON.stringify(meta.axes)!==JSON.stringify(state.transforms)){
+      state.transforms=meta.axes;
       for(const l of state.layers.values())if(l.enabled)l.updateTF();
       view.project();
     }
@@ -112,6 +113,13 @@ async function poll(){
           catch(e){l.stats.error=e.message;console.error(e)}
         }
         offset+=Math.ceil(sample.length/4)*4;
+      }
+    }
+    // Time-based expiry must also work while no messages arrive.
+    if(!state.paused)for(const l of state.layers.values()){
+      if(l.cloud)l.prune();
+      if(l.type==='Marker'||l.type==='MarkerArray'){
+        for(const obj of [...l.group.children])if(obj.userData.expires<now){dispose(obj);view.invalidate()}
       }
     }
     if(now>nextUpdate){statusUpdate();nextUpdate=now+250}

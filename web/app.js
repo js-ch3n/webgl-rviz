@@ -31,6 +31,7 @@ function visit(list,fn,active=true){
   }
 }
 function syncLayers(){
+  view.invalidate(true);
   const kept=new Set();
   visit(state.displays,(d,enabled)=>{
     if(typeOf(d)==='Group')return;

@@ -40,8 +40,8 @@ function applyView(v){
 class Viewer {
   constructor(){
     this.scene=new T.Scene();
-    this.renderer=new T.WebGLRenderer({antialias:true,powerPreference:'high-performance'});
-    this.renderer.setPixelRatio(Math.min(2,devicePixelRatio));
+    this.renderer=new T.WebGLRenderer({antialias:false,powerPreference:'high-performance'});
+    this.dirty=true;this.interactive=false;this.viewChanged=false;
     this.canvas=this.renderer.domElement;$('render').append(this.canvas);
     this.guide=new T.Group();this.scene.add(this.guide);
     this.light=new T.DirectionalLight(0xffffff,1.5);
@@ -54,6 +54,11 @@ class Viewer {
     this.resize();
     new ResizeObserver(()=>this.resize()).observe($('render'));
     this.events();this.last=0;this.start=performance.now();this.frames=0;
+    this.canvas.addEventListener('webglcontextrestored',()=>this.invalidate(true));
+    // Refresh property text separately from input and WebGL submission.
+    setInterval(()=>{
+      if(this.viewChanged&&!state.finishEdit){this.viewChanged=false;refreshValues('viewTree')}
+    },100);
     requestAnimationFrame(t=>this.draw(t));
   }
   resize(){
@@ -62,7 +67,11 @@ class Viewer {
     for(const l of state.layers.values())if(l.cloud)pointStyle(l);
     this.project();
   }
+  invalidate(interactive=false){
+    this.dirty=true;this.interactive ||= interactive;
+  }
   project(){
+    this.invalidate();
     const v=state.current,t=typeOf(v),mat=frameTransform(v['Target Frame']);
     const base=new V().setFromMatrixPosition(mat),q=new T.Quaternion().setFromRotationMatrix(mat);
     const cam=this.camera=t==='TopDownOrtho'?this.ortho:this.cam;
@@ -105,34 +114,35 @@ class Viewer {
   }
   draw(t){
     requestAnimationFrame(next=>this.draw(next));
-    if(t-this.last<1000/state.global['Frame Rate']-1.8)return;
+    if(t-this.start>960){
+      $('fps').textContent=Math.round(1000*this.frames/(t-this.start))+' fps';
+      this.frames=0;this.start=t;
+    }
+    const moving=this.downKeys.size&&['FPS','FrameAligned'].includes(typeOf(state.current));
+    if(!this.dirty&&!moving)return;
+    // Data-only repaints obey the config. Input should respond at display speed.
+    const rate=state.global['Frame Rate'];
+    if(t-this.last<1000/(this.interactive||moving?Math.max(60,rate):rate)-1.8)return;
     const dt=clamp((t-this.last)/1000,0,.1);
     this.last=t;
-    if(this.downKeys.size&&['FPS','FrameAligned'].includes(typeOf(state.current))){
+    if(moving){
       const k=a=>Number(this.downKeys.has(a));
       this.translate(new V(k('d')-k('a'),k('e')-k('q'),k('s')-k('w')).applyQuaternion(this.camera.quaternion).multiplyScalar(dt*3));
       this.change();
     }
-    if(!state.paused){
-      for(const l of state.layers.values()){
-        if(l.cloud)l.prune();
-        if(l.type==='Marker'||l.type==='MarkerArray')for(const obj of [...l.group.children])if(obj.userData.expires<t)dispose(obj);
-      }
-    }
+    this.dirty=this.interactive=false;
     this.renderer.setClearColor(rgb(state.global['Background Color']));
     this.light.visible=!!state.global['Default Light'];
     this.renderer.render(this.scene,this.camera);
-    if(++this.frames&&t-this.start>960){
-      $('fps').textContent=Math.round(1000*this.frames/(t-this.start))+' fps';
-      this.frames=0;this.start=t;
-    }
+    this.frames++;
   }
   clearGuide(){
+    this.invalidate(true);
     clearGroup(this.guide);this.measure=[];this.goal=null;
     $('rubber').hidden=true;
   }
   change(){
-    this.project();refreshValues('viewTree');
+    this.project();this.invalidate(true);this.viewChanged=true;
   }
   translate(delta){
     const v=state.current,t=typeOf(v);
@@ -207,7 +217,7 @@ class Viewer {
       if(!l.enabled||!l.cloud||!l.data.Selectable)continue;
       for(const obj of l.group.children){
         const attr=obj.geometry.attributes.position;
-        for(let i=0;i<attr.count;i++){
+        for(let i=0;i<Math.min(attr.count,obj.geometry.drawRange.count);i++){
           p.fromBufferAttribute(attr,i).applyMatrix4(obj.matrixWorld).project(this.camera);
           const px=(p.x+1)*this.w/2,py=(1-p.y)*this.h/2;
           if(Math.abs(p.z)<=1&&px>=minX&&px<=Math.max(x,sx)&&py>=minY&&py<=Math.max(y,sy))
@@ -259,6 +269,9 @@ class Viewer {
   }
   events(){
     const c=this.canvas;c.tabIndex=0;
+    for(const event of ['pointerdown','pointerup','pointermove'])c.addEventListener(event,()=>{
+      if(this.drag||event!=='pointermove')this.invalidate(true);
+    });
     c.oncontextmenu=e=>e.preventDefault();
     c.onpointerenter=()=>{if(this.measure.length!==2)message(hints[state.tool]||hints.Interact,true)};
     c.onpointerdown=e=>{

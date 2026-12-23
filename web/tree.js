@@ -130,6 +130,7 @@ function property(root,depth,obj,key,owner,opt={}){
   const {el,val}=row(root,depth,opt.title||key,{owner,branch:toggle,open,cls:opt.cls,help:opt.help});
   const source=()=>obj[key],get=()=>nested&&'Value' in source()?source().Value:source();
   const onChange=()=>{
+    view.invalidate(true);
     if(root.id==='displayTree'){
       if(obj===state.global){
         if(key==='Fixed Frame'){state.global[key]=String(obj[key]).trim().replace(/^\/+/,'')||'map';resetScene()}
