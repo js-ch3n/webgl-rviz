@@ -81,10 +81,12 @@ async function poll(){
   const now=performance.now(),rev=state.revision;
   const byTopic=subscriptions(),topics=Object.fromEntries([...byTopic].map(([name,list])=>[name,Math.min(...list.map(l=>l.seq))]));
   const sync=$('sync').selectedIndex,source=$('source').value;
+  const targetFrame=state.current['Target Frame'];
   try{
     const tf=now-lastTf>50&&([...state.layers.values()].some(l=>l.enabled&&
         (l.type==='TF'||l.data['Reference Frame']&&l.data['Reference Frame']!==fixed))||state.current['Target Frame']!==fixed);
     const reply=await post('frame',{client,topics,tf,boot:state.boot,paused:state.paused,fixed:state.global['Fixed Frame'],
+      target_frame:targetFrame===fixed?'':targetFrame,
       source:sync?source:'',sync});
     const bytes=await reply.arrayBuffer();
     if(rev!==state.revision||stopped)return;

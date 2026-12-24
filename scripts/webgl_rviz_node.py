@@ -204,9 +204,11 @@ class Topics:
 def frame_packet(req):
     client = req['client']
     fixed = req.get('fixed','map')
+    target_frame = req.get('target_frame','')
     cursors = req['topics']
     if not (isinstance(client,str) and 0<len(client)<80 and isinstance(fixed,str)
-            and 0<len(fixed)<=200 and isinstance(cursors,dict) and len(cursors)<=MAX_TOPICS
+            and 0<len(fixed)<=200 and isinstance(target_frame,str) and len(target_frame)<=200
+            and isinstance(cursors,dict) and len(cursors)<=MAX_TOPICS
             and all(isinstance(n,int) and n>=0 for n in cursors.values())):
         raise ValueError('invalid subscription')
     streams = registry.subscribe(client,set(cursors))
@@ -232,7 +234,11 @@ def frame_packet(req):
                 body.append(binary)
         if req.get('tf'):
             axes = {}
-            for frame in buffer._getFrameStrings()[:100]:
+            frames = buffer._getFrameStrings()[:100]
+            target_frame = target_frame.lstrip('/')
+            if target_frame and target_frame not in frames:
+                frames.append(target_frame)
+            for frame in frames:
                 trans = transform(fixed,frame,rospy.Time.from_sec(meta['ros']) if until is not None else rospy.Time())
                 if trans is False and mode==2:
                     trans = transform(fixed,frame,rospy.Time())

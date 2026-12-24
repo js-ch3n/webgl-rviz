@@ -200,7 +200,16 @@ function selectType(t){
 }
 for(const t of controllers)$('viewType').add(new Option(t+' (rviz)',t));
 $('viewType').onchange=e=>selectType(e.target.value);
-$('zero').onclick=()=>applyView(defaultView(typeOf(state.current)));
+function zeroView(){
+  state.finishEdit?.();
+  const current=state.current, reset=defaultView(typeOf(current));
+  reset['Target Frame']=current['Target Frame'];
+  reset['Near Clip Distance']=current['Near Clip Distance'];
+  if('Invert Z Axis' in current)reset['Invert Z Axis']=current['Invert Z Axis'];
+  applyView(reset);
+  state.modified=true;
+}
+$('zero').onclick=zeroView;
 $('saveView').onclick=()=>ask('Save View',unique(typeOf(state.current),state.saved),name=>{
   state.saved.push({...structuredClone(state.current),Name:name});state.savedIndex=state.saved.length-1;renderViews();state.modified=true;
 });
@@ -334,6 +343,7 @@ document.addEventListener('keydown',e=>{
     e.preventDefault();({o:openFile,s:()=>saveFile(e.shiftKey),p:preferences,q:quit})[k]();return;
   }
   if(k==='f11'){e.preventDefault();fullscreen();return}
+  if(k==='z'){zeroView();return}
   if(k==='delete'&&state.selected){removeDisplay();return}
   if(k==='f'&&state.selection.length){
     const box=new T.Box3().setFromPoints(state.selection.map(s=>s.p));

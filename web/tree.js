@@ -179,11 +179,14 @@ function property(root,depth,obj,key,owner,opt={}){
     if(state.finishEdit)state.finishEdit();
     const v=get(),opts=typeof opt.choices==='function'?opt.choices():opt.choices;
     const list=!!opts&&!opt.free;
-    const input=document.createElement(list?'select':'input');input.className='editor';input.setAttribute('aria-label',opt.title||key);
+    let input=document.createElement(list?'select':'input');input.className='editor';input.setAttribute('aria-label',opt.title||key);
     val.classList.add('edit');val.replaceChildren(input);
     if(opts){
       const choices=[...new Set([...(opt.free||v===''?[]:[v]),...opts])];
-      if(list)for(const choice of choices)input.add(new Option(choice,choice));
+      if(list){
+        for(const choice of choices)input.add(new Option(choice,choice));
+        if(opt.custom)input.add(new Option('Enter frame…',''));
+      }
       else{
         const dl=document.createElement('datalist');dl.id='current-choices';input.setAttribute('list',dl.id);
         for(const choice of choices)dl.append(new Option(choice,choice));
@@ -212,9 +215,19 @@ function property(root,depth,obj,key,owner,opt={}){
       }else el.update();
     };
     state.finishEdit=()=>done();
-    input.onblur=()=>done();
-    input.onkeydown=ev=>{ev.stopPropagation();if(ev.key==='Enter')done();if(ev.key==='Escape')done(true)};
-    if(list)input.onchange=()=>done();
+    const bind=()=>{
+      input.onblur=()=>done();
+      input.onkeydown=ev=>{ev.stopPropagation();if(ev.key==='Enter'&&input.tagName!=='SELECT')done();if(ev.key==='Escape')done(true)};
+    };
+    bind();
+    if(opts)input.onchange=()=>{
+      if(!list||!opt.custom||input.value!==''){done();return}
+      const select=input;
+      select.onblur=null;
+      input=document.createElement('input');
+      input.className='editor';input.setAttribute('aria-label',opt.title||key);input.value=original;
+      select.replaceWith(input);bind();input.focus();input.select();
+    };
     input.focus();if(!list)input.select();
     if(list&&e.isTrusted)try{input.showPicker()}catch(_){}
   };
@@ -227,8 +240,8 @@ function property(root,depth,obj,key,owner,opt={}){
   }
   return el;
 }
-function frameOptions(){return [fixed,state.global['Fixed Frame'],...state.frames]}
-const frameSpec={choices:frameOptions,free:true};
+function frameOptions(){return [state.global['Fixed Frame'],...state.tfFrames]}
+const frameSpec={choices:()=>[fixed,...frameOptions()],custom:true};
 function displayFields(root,d,depth){
   const prop=(k,opt={})=>property(root,depth,d,k,d,opt);
   const type=typeOf(d);
@@ -296,7 +309,7 @@ function renderDisplays(){
     const g=state.global,open=isOpen(g,'global',true);
     row(root,0,'Global Options',{open,icon:'options',branch:()=>{expand(g,'global',!open);renderDisplays()}});
     if(open){
-      property(root,1,g,'Fixed Frame',null,{free:true,choices:()=>state.frames});
+      property(root,1,g,'Fixed Frame',null,{choices:frameOptions,custom:true});
       property(root,1,g,'Background Color',null,{color:true});
       property(root,1,g,'Frame Rate',null,{min:1,int:true,max:240});
       property(root,1,g,'Default Light',null);
