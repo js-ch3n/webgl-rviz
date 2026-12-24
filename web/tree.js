@@ -1,7 +1,7 @@
 'use strict';
 // Native .rviz property names are the model, including nested display groups.
 const specs={
-  Axes:[],Grid:[],Group:[],TF:[],
+  Axes:[],GaussianSplat:[],Grid:[],Group:[],TF:[],
   GridCells:['nav_msgs/GridCells'],Image:['sensor_msgs/Image','sensor_msgs/CompressedImage'],LaserScan:['sensor_msgs/LaserScan'],
   Map:['nav_msgs/OccupancyGrid'],Marker:['visualization_msgs/Marker'],MarkerArray:['visualization_msgs/MarkerArray'],
   Odometry:['nav_msgs/Odometry'],Path:['nav_msgs/Path'],PointCloud:['sensor_msgs/PointCloud'],
@@ -24,6 +24,7 @@ const textHelp={
   'Axes':'Displays a set of axes, representing the XYZ axes of the reference frame.',
   'TF':'Displays the coordinate transform tree.',
   'Group':'A group of displays.',
+  GaussianSplat:'Renders a local 3D Gaussian Splatting PLY in the scene.',
   'Odometry':'Displays the position and orientation of an object from a nav_msgs::Odometry message.',
   'Path':'Displays a path from a nav_msgs::Path message.',
   'LaserScan':'Displays data from a sensor_msgs::LaserScan message as a point cloud.',
@@ -33,13 +34,14 @@ const textHelp={
   'Alpha':'Amount of transparency to apply. 0 is fully transparent and 1 is fully opaque.'
 };
 function makeData(type,name=type,topic=''){
-  const d={Class:'rviz/'+type,Name:name,Enabled:true,Value:true};
+  const d={Class:(type==='GaussianSplat'?'webgl_rviz/':'rviz/')+type,Name:name,Enabled:true,Value:true};
   if(specs[type]?.length)Object.assign(d,{[topicKey(type)]:topic,Unreliable:false,'Queue Size':10});
   const color='255; 255; 255';
   const props={
     Grid:{'Reference Frame':fixed,'Plane Cell Count':10,'Normal Cell Count':0,'Cell Size':1,
       'Line Style':{Value:'Lines','Line Width':.03},Color:'160; 160; 164',Alpha:.5,Plane:'XY',Offset:tuple(new V())},
     Axes:{'Reference Frame':fixed,Length:1,Radius:.1},Group:{Displays:[]},
+    GaussianSplat:{'Reference Frame':fixed,Position:tuple(new V()),'Rotation (°)':tuple(new V()),Scale:1},
     TF:{'Show Names':true,'Show Axes':true,'Marker Scale':1},
     Odometry:{'Position Tolerance':.1,'Angle Tolerance':.1,Keep:100,Shape:{Value:'Arrow',Color:'255; 25; 0',Alpha:1,
       'Axes Length':1,'Axes Radius':.1,'Shaft Length':.8,'Shaft Radius':.05,'Head Length':.2,'Head Radius':.1}},
@@ -139,7 +141,8 @@ function property(root,depth,obj,key,owner,opt={}){
       }else if(owner){
         const l=state.layers.get(owner);
         if(l){
-          if(l.type==='Path'&&!['Topic','Queue Size','Unreliable'].includes(key))l.stylePath();
+          if(l.type==='GaussianSplat')l.updateTF();
+          else if(l.type==='Path'&&!['Topic','Queue Size','Unreliable'].includes(key))l.stylePath();
           else if(l.cloud&&!['Topic','Queue Size','Unreliable'].includes(key))l.style();
           else {l.reset();state.revision++}
         }
@@ -271,6 +274,26 @@ function displayFields(root,d,depth){
       case 'AxisColor':prop('Axis',{choices:['X','Y','Z']});prop('Autocompute Value Bounds',{rebuild:true});prop('Use Fixed Frame');break;
     }
   }else switch(type){
+    case 'GaussianSplat': {
+      const layer=state.layers.get(d);
+      const {val}=row(root,depth,'PLY File',{owner:d});
+      const choose=document.createElement('button');
+      choose.type='button';
+      choose.textContent='Choose PLY…';
+      const file=document.createElement('input');
+      file.type='file';file.accept='.ply';file.hidden=true;
+      file.setAttribute('aria-label','Gaussian Splat PLY');
+      choose.onclick=()=>file.click();
+      file.onchange=()=>{if(file.files.length)layer.load(file.files[0]);file.value=''};
+      const status=document.createElement('span');
+      status.textContent=layer.loading?'Loading '+layer.filename+'…':
+        layer.loadedFile?layer.loadedFile+' ('+layer.count.toLocaleString()+')':'';
+      status.title=layer.loadError||status.textContent;
+      val.replaceChildren(choose,file,status);
+      prop('Reference Frame',frameSpec);prop('Position');prop('Rotation (°)',{help:'Roll, pitch and yaw in degrees.'});
+      prop('Scale',positive);
+      break;
+    }
     case 'Grid':
       prop('Reference Frame',frameSpec);prop('Plane Cell Count',{...integer,max:1000});prop('Normal Cell Count',{min:0,int:true,max:100});
       prop('Cell Size',positive);prop('Line Style',{choices:['Lines','Billboards']});prop('Color',{color:true});prop('Alpha',alpha);
@@ -322,7 +345,7 @@ function renderDisplays(){
     function display(d,depth){
       const type=typeOf(d),open=isOpen(d,'open'),layer=state.layers.get(d),s=layer?.stats||{};
       const problem=layer?.enabled&&(s.error||(!specs[type]?'Unsupported display class: '+d.Class:''));
-      const warn=!problem&&layer?.enabled&&specs[type]?.length&&!s.received;
+      const warn=!problem&&layer?.enabled&&(specs[type]?.length||type==='GaussianSplat')&&!s.received;
       const ico=problem?'error':warn?'warning':'ok',cls=problem?'error':warn?'warn':'';
       const toggle=()=>{expand(d,'open',!open);renderDisplays()};
       const {el,val}=row(root,depth,d.Name,{icon:problem||warn?ico:type,branch:toggle,open,owner:d,help:attrHelp(d),cls:'display '+cls,selected:d===state.selected});
@@ -339,8 +362,9 @@ function renderDisplays(){
         row(root,depth+1,'Status: '+(problem?'Error':warn?'Warn':'Ok'),{owner:d,icon:ico,cls,open:statusOpen,
           branch:()=>{expand(d,'status',!statusOpen);renderDisplays()}});
         if(statusOpen){
-          const {el,val}=row(root,depth+2,specs[type]?.length?'Topic':'Transform',{icon:ico,cls,owner:d});
-          el.update=()=>{val.firstChild.textContent=val.title=problem||(warn?'No messages received':layer.stats.received?layer.stats.received+' messages received':'OK')};
+          const {el,val}=row(root,depth+2,type==='GaussianSplat'?'PLY File':specs[type]?.length?'Topic':'Transform',{icon:ico,cls,owner:d});
+          el.update=()=>{val.firstChild.textContent=val.title=problem||(type==='GaussianSplat'?(layer.loading?'Loading…':warn?'Choose a PLY file':'OK'):
+            warn?'No messages received':layer.stats.received?layer.stats.received+' messages received':'OK')};
           el.update();
           if(problem)el.onclick=()=>{$('description').textContent=problem};
         }

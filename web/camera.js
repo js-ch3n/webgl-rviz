@@ -287,12 +287,9 @@ class Viewer {
     const root=new T.Group(),move=new T.Group(),rotate=new T.Group(),orientation=new T.Group();
     for(let i=0;i<3;i++){
       move.add(poseHandle(i,false));rotate.add(poseHandle(i,true));
-      const previewAxis=poseHandle(i,false);
-      for(const mesh of previewAxis.children)mesh.renderOrder=100;
-      orientation.add(previewAxis);
     }
-    orientation.scale.setScalar(.63);
-    root.add(move,rotate,orientation);
+    orientation.add(move,rotate);
+    root.add(orientation);
     root.position.copy(this.target);
     const depth=-root.position.clone().applyMatrix4(this.camera.matrixWorldInverse).z;
     if(depth<=this.camera.near||depth>=this.camera.far){
@@ -313,7 +310,6 @@ class Viewer {
     const estimate=this.poseEstimate;
     if(!estimate)return;
     const rotating=mode==='rotate';
-    estimate.move.visible=!rotating;
     estimate.rotate.visible=rotating;
     this.updatePoseEstimate();
     this.invalidate(true);
@@ -346,7 +342,6 @@ class Viewer {
     const [roll,pitch,yaw]=values.slice(3).map(degrees=>degrees*(Math.PI/180));
     if([roll,pitch,yaw].every(Number.isFinite))
       estimate.orientation.quaternion.setFromEuler(new T.Euler(roll,pitch,yaw,'ZYX'));
-    estimate.orientation.visible=estimate.rotate.visible||estimate.orientation.quaternion.angleTo(new T.Quaternion())>.001;
     this.sizePoseEstimate();this.invalidate(true);
   }
   pickPoseHandle(x,y){
@@ -361,7 +356,7 @@ class Viewer {
   }
   startPoseDrag(hit,e){
     const {root,orientation,rotate}=this.poseEstimate;
-    const axis=new V().setComponent(hit.object.userData.poseAxis,1);
+    const axis=new V().setComponent(hit.object.userData.poseAxis,1).applyQuaternion(orientation.quaternion);
     const origin=root.position.clone();
     const rotating=rotate.visible;
     const radial=hit.point.clone().sub(origin);

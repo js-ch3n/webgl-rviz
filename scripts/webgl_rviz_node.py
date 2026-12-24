@@ -23,7 +23,8 @@ if not (ROOT/'index.html').is_file():
     import rospkg
     ROOT = Path(rospkg.RosPack().get_path('webgl_rviz'))/'web'
 ASSETS = {name:(ROOT/name).read_bytes() for name in (
-    'index.html','style.css','viewer.js','camera.js','app.js','runtime.js','tree.js','three.min.js')}
+    'index.html','style.css','viewer.js','camera.js','app.js','runtime.js','tree.js','three.min.js',
+    'gaussian.js','gaussian-worker.js')}
 ASSETS_LOCAL = resources()
 INITIAL = native_default()
 BOOT = secrets.token_hex(8)

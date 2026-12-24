@@ -38,7 +38,7 @@ function syncLayers(){
   visit(state.displays,(d,enabled)=>{
     if(typeOf(d)==='Group')return;
     kept.add(d);
-    if(!state.layers.has(d))state.layers.set(d,new Display(d));
+    if(!state.layers.has(d))state.layers.set(d,typeOf(d)==='GaussianSplat'?new GaussianDisplay(d):new Display(d));
     const l=state.layers.get(d);
     if(enabled!==l.enabled)l.reset();
     l.enabled=l.group.visible=enabled;
@@ -135,7 +135,7 @@ function addDialog(){
       }
     }else{
       add('rviz','Group',0,'',true);
-      for(const t of Object.keys(specs).sort())add(t,t,1);
+      for(const t of Object.keys(specs).sort())add(t==='GaussianSplat'?'Gaussian Splat':t,t,1);
     }
   };
   $('byType').onclick=()=>{topicTab=false;fill()};

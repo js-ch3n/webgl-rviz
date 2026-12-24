@@ -32,6 +32,12 @@ sudo apt install git python3-numpy python3-rospkg python3-yaml fonts-dejavu-core
   ros-noetic-nav-msgs ros-noetic-visualization-msgs ros-noetic-rviz
 ```
 
+## 加载 3D Gaussian Splatting 模型
+
+在 Displays 中选 **Add → Gaussian Splat**，再用 **Choose PLY…** 选择本地文件。浏览器直接读取二进制小端 3DGS PLY，支持 0 至 3 阶球谐颜色，需要 WebGL 2。模型采用文件中的 XYZ 坐标，适用于 Z-up 模型。
+
+用 **Reference Frame**、**Position**、**Rotation (°)**（Roll、Pitch、Yaw）和 **Scale** 将模型与 ROS 场景对齐。保存配置可保留这些属性，重新打开配置后需重新选择本地 PLY。
+
 ## 让 rviz 命令打开这一版
 
 先在当前 Bash 中试用。加载前请确保已加载 ROS Noetic 环境。
