@@ -8,14 +8,22 @@ import subprocess
 
 def bind_ipv4(value):
     address = IPv4Address(value)
-    if not address.is_private or address.is_unspecified or address.is_reserved or address.is_multicast:
-        raise ValueError('Use a private local IPv4 address, such as 192.168.1.20.')
+    if address.is_unspecified:
+        return str(address)
+    if not address.is_private or address.is_reserved or address.is_multicast:
+        raise ValueError('Use 0.0.0.0 or a private local IPv4 address such as 192.168.1.20.')
     return str(address)
 
 
+def browser_address(bind_address):
+    return '127.0.0.1' if bind_address=='0.0.0.0' else bind_address
+
+
 def show_viewer(port, auto_open, bind_address='127.0.0.1'):
-    url = 'http://%s:%d/' % (bind_address,port)
+    url = 'http://%s:%d/' % (browser_address(bind_address),port)
     print('Web RViz  '+url, flush=True)
+    if bind_address=='0.0.0.0':
+        print('Listening on all IPv4 interfaces. Use this machine’s IPv4 address from another device.',flush=True)
     if not auto_open:
         return
     try:

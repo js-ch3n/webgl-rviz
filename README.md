@@ -19,7 +19,7 @@ cd "$HOME/workspace/webgl-rviz-classic"
 
 服务默认监听 [127.0.0.1:8766](http://127.0.0.1:8766/)，与 `main` 分支使用的 8765 端口分开。WSL 会尝试打开 Windows 默认浏览器。若未自动打开，可直接访问终端打印的地址。使用 `--port 8877` 可改端口，`--no-browser` 可禁止自动打开浏览器。
 
-局域网访问时，用实际运行 ROS 的机器上的私有 IPv4 地址启动，例如 `./webgl-rviz --bind 192.168.1.20`。同网段设备打开 `http://192.168.1.20:8766/`。默认只有服务所在机器可以通过工具向 ROS 发布。同一可信局域网的其他设备也需要发布时，可以加 `--allow-remote-tools`，该选项会为所有能访问服务的客户端开放 ROS 工具发布。用 roslaunch 启动时对应参数为 `bind:=192.168.1.20` 和 `allow_remote_tools:=true`。
+用 `./webgl-rviz --bind 0.0.0.0` 可以监听运行 ROS 的机器上的全部 IPv4 网卡。也可以通过 `--bind 192.168.1.20` 指定单个私有 IPv4 地址，默认监听 `127.0.0.1`。同网段设备打开 `http://192.168.1.20:8766/`。默认只有服务所在机器可以通过工具向 ROS 发布。同一可信局域网的其他设备也需要发布时，可以加 `--allow-remote-tools`，该选项会为所有能访问服务的客户端开放 ROS 工具发布。用 roslaunch 启动时对应参数为 `bind:=0.0.0.0` 和 `allow_remote_tools:=true`。
 
 如果还没运行 ROS Master，默认本机环境下 `roslaunch` 会启动它。按 `Ctrl+C` 停止本次启动的进程，包含本次启动的 Master。已有建图节点时，在连接相同 Master 的另一个终端启动查看器即可。需要自定义消息定义时先加载对应工作空间。
 
@@ -91,7 +91,7 @@ rviz -d "$(rospack find fast_lio)/rviz_cfg/loam_livox.rviz"
 - 使用 Interact 或 Move Camera 时，左键旋转，中键或 Shift + 左键平移，右键拖动或滚轮缩放。
 - Select 支持框选点云，Panels → Selection 查看选中数据。Focus Camera 点击聚焦，Measure 点击两点测距，Esc 返回 Interact。
 - **2D Pose Estimate、2D Nav Goal、Publish Point 会向当前 ROS Master 中的真实话题发送消息。** 前两者按下并拖动指定方向，最后一个点击指定点。默认话题为 `/initialpose`、`/move_base_simple/goal` 和 `/clicked_point`，可在 Panels → Tool Properties 查看和修改。连接机器人时请先核对目标话题与坐标系。
-- **3D Pose Estimate** 点击可选点云锁定 XYZ，移动鼠标预览航向，再点击锁定航向。也可以直接输入 Yaw。Roll 和 Pitch 默认是 0°，三个角度均可在面板中调节。点击 Publish 才会发送 `geometry_msgs/PoseWithCovarianceStamped`，默认话题为 `/initialpose`。Esc 或 Cancel 取消。已有配置可以通过工具栏的 Add Tool 添加此工具。
+- **3D Pose Estimate** 打开后在当前视角中心的观察焦点显示三轴坐标系，初始 Roll、Pitch、Yaw 均为 0°。在 Translate 模式拖三轴箭头移动，在 Rotate 模式拖旋转环改变朝向。也可在面板直接编辑 XYZ（米）和 Roll、Pitch、Yaw（度）。调整视角时，位姿保持在 Fixed Frame 中。点击 Publish 才会发送 `geometry_msgs/PoseWithCovarianceStamped`，默认话题为 `/initialpose`。Esc 或 Cancel 取消。已有配置可以通过工具栏的 Add Tool 添加此工具。
 - Time 中 Pause 暂停显示，Reset 清除显示缓存并重置计时。两者均不停止外部建图或录包回放。
 
 ## 在 launch 中启动

@@ -28,10 +28,20 @@
     <section id="render">
       <div id="rubber" hidden></div>
       <form id="pose3d" hidden>
-        <output id="pose3dPosition"></output>
-        <label>Roll (°) <input name="roll" type="number" step="any" required></label>
-        <label>Pitch (°) <input name="pitch" type="number" step="any" required></label>
-        <label>Yaw (°) <input name="yaw" type="number" step="any" required></label>
+        <div class="pose3dRow">
+          <label>Mode <select id="pose3dMode"><option value="translate">Translate</option><option value="rotate">Rotate</option></select></label>
+          <span>Fixed Frame <strong id="pose3dFrame"></strong></span>
+        </div>
+        <div class="pose3dRow">
+          <label>X (m) <input name="x" type="number" step="any" required></label>
+          <label>Y (m) <input name="y" type="number" step="any" required></label>
+          <label>Z (m) <input name="z" type="number" step="any" required></label>
+        </div>
+        <div class="pose3dRow">
+          <label>Roll (°) <input name="roll" type="number" step="any" required></label>
+          <label>Pitch (°) <input name="pitch" type="number" step="any" required></label>
+          <label>Yaw (°) <input name="yaw" type="number" step="any" required></label>
+        </div>
         <button type="submit">Publish</button>
         <button id="cancelPose3d" type="button">Cancel</button>
       </form>

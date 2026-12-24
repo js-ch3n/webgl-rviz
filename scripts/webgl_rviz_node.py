@@ -187,7 +187,7 @@ class Topics:
             topics = [dict(name=k,type=t,kind='tf' if k in TF_TOPICS else KINDS.get(t,'info'))
                       for k,t in sorted(self.available.items())]
             return dict(topics=topics,frames=sorted(names),tf=tf_frames,master=self.master_ok,
-                        boot=BOOT,classic=True)
+                        boot=BOOT,classic=True,bind=bind_address)
 
     def subscribe(self, client, names):
         with self.lock:
@@ -264,7 +264,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def allowed_origin(self):
         host = self.headers.get('Host','')
-        if host not in allowed_hosts:
+        # For a wildcard listener, use the actual destination of this TCP connection.
+        address,port = self.connection.getsockname()[:2]
+        names = (address,'localhost') if address=='127.0.0.1' else (address,)
+        authorities = {f'{name}:{port}' for name in names}
+        if port==80:
+            authorities.update(names)
+        if host not in authorities:
             self.send_error(403)
             return False
         if self.headers.get('Origin','http://'+host) != 'http://'+host:
@@ -308,7 +314,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if self.path=='/api/tool' and (
                 not self.headers.get('Origin') or self.headers.get('X-RViz-Session')!=BOOT or
-                (not allow_remote_tools and self.client_address[0] not in ('127.0.0.1',bind_address))
+                (not allow_remote_tools and self.client_address[0] not in ('127.0.0.1',self.connection.getsockname()[0]))
             ):
                 return self.send_error(403)
             n = int(self.headers.get('Content-Length','0'))
@@ -334,10 +340,6 @@ if __name__ == '__main__':
     port = int(rospy.get_param('~port',8766))
     bind_address = bind_ipv4(rospy.get_param('~bind','127.0.0.1'))
     allow_remote_tools = rospy.get_param('~allow_remote_tools',False)
-    hosts = (bind_address,'localhost') if bind_address=='127.0.0.1' else (bind_address,)
-    allowed_hosts = {f'{host}:{port}' for host in hosts}
-    if port==80:
-        allowed_hosts.update(hosts)
     config = rospy.get_param('~config','') or os.environ.get('WEBGL_RVIZ_CONFIG','')
     if config:
         path = Path(config).expanduser()

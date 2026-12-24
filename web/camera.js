@@ -11,10 +11,33 @@ const hints={
   FocusCamera:'Click on a point to focus the camera.',
   Measure:'Click on two points to measure their distance. Right-click to reset.',
   SetInitialPose:'Click and drag to set the initial pose.',
-  SetInitialPose3D:'Click a visible point cloud point to set XYZ.',
+  SetInitialPose3D:'Drag the arrows to move or switch to Rotate. Alt-drag moves the camera.',
   SetGoal:'Click and drag to set the goal.',
   PublishPoint:'Click on a visible point cloud to publish a point.'
 };
+const poseFields=['x','y','z','roll','pitch','yaw'];
+const axisColors=[0xff4747,0x57e45a,0x5595ff];
+
+function poseHandle(index,rotate){
+  const axis=new V().setComponent(index,1);
+  const material=new T.MeshBasicMaterial({color:axisColors[index],depthTest:false,depthWrite:false});
+  const handle=new T.Group();
+  if(rotate){
+    const ring=new T.Mesh(new T.TorusGeometry(1+index*.13,.032,8,96),material);
+    ring.quaternion.setFromUnitVectors(new V(0,0,1),axis);
+    handle.add(ring);
+  }else{
+    const shaft=new T.Mesh(new T.CylinderGeometry(.04,.04,.76,12),material);
+    shaft.position.y=.38;
+    const tip=new T.Mesh(new T.ConeGeometry(.105,.24,12),material);
+    tip.position.y=.88;
+    handle.quaternion.setFromUnitVectors(new V(0,1,0),axis);
+    handle.add(shaft,tip);
+  }
+  for(const mesh of handle.children){mesh.renderOrder=101;mesh.userData.poseAxis=index}
+  return handle;
+}
+
 function defaultView(type='Orbit'){
   const v={Class:'rviz/'+type,Name:'Current View',Value:type+' (rviz)','Near Clip Distance':.01,'Target Frame':fixed};
   if(orbitMode(type))Object.assign(v,{'Invert Z Axis':false,Distance:10,'Focal Shape Size':.05,
@@ -32,6 +55,7 @@ function setTool(tool){
   view.pointHover=null;
   view.canvas.style.cursor=['Measure','SetGoal','SetInitialPose'].includes(tool)?'crosshair':'default';
   message(hints[tool]||hints.Interact,true);
+  if(tool==='SetInitialPose3D')view.startPoseEstimate();
 }
 function applyView(v){
   const type=typeOf(v);
@@ -115,6 +139,7 @@ class Viewer {
     cam.lookAt(this.target);
     if(v.Roll)cam.rotateZ(v.Roll);
     cam.updateProjectionMatrix();cam.updateMatrixWorld();
+    this.sizePoseEstimate();
   }
   draw(t){
     requestAnimationFrame(next=>this.draw(next));
@@ -143,6 +168,12 @@ class Viewer {
   clearGuide(){
     this.invalidate(true);
     clearGroup(this.guide);this.measure=[];this.goal=null;
+    if(this.drag?.tool==='PoseHandle'){
+      const id=this.drag.pointerId;
+      this.drag=null;
+      if(this.canvas.hasPointerCapture(id))this.canvas.releasePointerCapture(id);
+    }
+    if(this.poseEstimate)this.canvas.style.cursor='default';
     this.poseEstimate=null;$('pose3d').hidden=true;
     $('rubber').hidden=true;
   }
@@ -248,59 +279,138 @@ class Viewer {
     message(p?'<b>Left-Click:</b> Select this point. ['+p.toArray().map(num).join(', ')+']':hints[state.tool],true);
   }
   wantsPointHover(){
-    return state.tool==='PublishPoint'||(state.tool==='SetInitialPose3D'&&!this.poseEstimate);
+    return state.tool==='PublishPoint';
   }
-  startPoseEstimate(point){
+  startPoseEstimate(){
     const form=$('pose3d');
     form.reset();
-    for(const axis of ['roll','pitch','yaw'])form.elements[axis].value=0;
-    const preview=axes(this.scale()*64,this.scale()*2);
-    preview.position.copy(point);
-    this.guide.add(preview);
-    this.poseEstimate={point,preview,aiming:true,sending:false};
-    $('pose3dPosition').textContent='XYZ ['+point.toArray().map(num).join(', ')+'] · '+state.global['Fixed Frame'];
+    const root=new T.Group(),move=new T.Group(),rotate=new T.Group(),orientation=new T.Group();
+    for(let i=0;i<3;i++){
+      move.add(poseHandle(i,false));rotate.add(poseHandle(i,true));
+      const previewAxis=poseHandle(i,false);
+      for(const mesh of previewAxis.children)mesh.renderOrder=100;
+      orientation.add(previewAxis);
+    }
+    orientation.scale.setScalar(.63);
+    root.add(move,rotate,orientation);
+    root.position.copy(this.target);
+    const depth=-root.position.clone().applyMatrix4(this.camera.matrixWorldInverse).z;
+    if(depth<=this.camera.near||depth>=this.camera.far){
+      const direction=this.camera.getWorldDirection(new V());
+      root.position.copy(this.camera.position).addScaledVector(direction,
+        clamp(depth,this.camera.near*1.1,this.camera.far*.9));
+    }
+    this.guide.add(root);
+    this.poseEstimate={root,orientation,move,rotate,sending:false};
+    $('pose3dFrame').textContent=state.global['Fixed Frame'];
+    this.writePoseFields(0,root.position.toArray());
+    this.writePoseFields(3,[0,0,0]);
+    this.setPoseMode('translate');
     form.hidden=false;
-    this.canvas.style.cursor='crosshair';
-    message('Aim the heading with the mouse and click to lock it, or enter Yaw.');
+    this.sizePoseEstimate();
+  }
+  setPoseMode(mode){
+    const estimate=this.poseEstimate;
+    if(!estimate)return;
+    const rotating=mode==='rotate';
+    estimate.move.visible=!rotating;
+    estimate.rotate.visible=rotating;
+    this.updatePoseEstimate();
     this.invalidate(true);
   }
-  aimPoseEstimate(x,y){
-    const {point}=this.poseEstimate;
-    const plane=new T.Plane(new V(0,0,1),-point.z);
-    const aim=this.ray(x,y).ray.intersectPlane(plane,new V());
-    if(!aim)return false;
-    aim.sub(point);
-    if(Math.hypot(aim.x,aim.y)<1e-6)return false;
-    $('pose3d').elements.yaw.value=(Math.atan2(aim.y,aim.x)*180/Math.PI).toFixed(2);
-    this.updatePoseEstimate();
-    return true;
+  sizePoseEstimate(){
+    const root=this.poseEstimate?.root;
+    if(!root)return;
+    const camera=this.camera;
+    const depth=-root.position.clone().applyMatrix4(camera.matrixWorldInverse).z;
+    root.visible=depth>camera.near&&depth<camera.far;
+    const viewportHeight=camera.isOrthographicCamera?camera.top-camera.bottom:
+      2*Math.tan(camera.fov*Math.PI/360)*depth;
+    root.scale.setScalar(Math.max(1e-6,viewportHeight*62/this.h));
+    root.updateMatrixWorld(true);
   }
-  poseEstimateAngles(){
+  writePoseFields(start,values){
     const fields=$('pose3d').elements;
-    return ['roll','pitch','yaw'].map(axis=>fields[axis].valueAsNumber*Math.PI/180);
+    values.forEach((value,i)=>{fields[poseFields[start+i]].value=Number(value.toPrecision(12))});
+  }
+  readPoseEstimate(){
+    const fields=$('pose3d').elements;
+    return poseFields.map(name=>fields[name].valueAsNumber);
   }
   updatePoseEstimate(){
-    const [roll,pitch,yaw]=this.poseEstimateAngles();
-    if(![roll,pitch,yaw].every(Number.isFinite))return;
-    this.poseEstimate.preview.quaternion.setFromEuler(new T.Euler(roll,pitch,yaw,'ZYX'));
-    this.invalidate(true);
+    const estimate=this.poseEstimate;
+    if(!estimate)return;
+    const values=this.readPoseEstimate();
+    const [x,y,z]=values;
+    if([x,y,z].every(Number.isFinite))estimate.root.position.set(x,y,z);
+    const [roll,pitch,yaw]=values.slice(3).map(degrees=>degrees*(Math.PI/180));
+    if([roll,pitch,yaw].every(Number.isFinite))
+      estimate.orientation.quaternion.setFromEuler(new T.Euler(roll,pitch,yaw,'ZYX'));
+    estimate.orientation.visible=estimate.rotate.visible||estimate.orientation.quaternion.angleTo(new T.Quaternion())>.001;
+    this.sizePoseEstimate();this.invalidate(true);
   }
-  lockPoseHeading(){
-    this.poseEstimate.aiming=false;
-    this.canvas.style.cursor='default';
-    message('Adjust Roll, Pitch and Yaw, then click Publish. Esc cancels.');
+  pickPoseHandle(x,y){
+    const estimate=this.poseEstimate;
+    if(!estimate?.root.visible||estimate.sending)return;
+    const group=estimate.rotate.visible?estimate.rotate:estimate.move;
+    return this.ray(x,y).intersectObject(group,true)[0];
+  }
+  poseScreen(point){
+    const p=point.clone().project(this.camera);
+    return new T.Vector2((1+p.x)*this.w/2,(1-p.y)*this.h/2);
+  }
+  startPoseDrag(hit,e){
+    const {root,orientation,rotate}=this.poseEstimate;
+    const axis=new V().setComponent(hit.object.userData.poseAxis,1);
+    const origin=root.position.clone();
+    const rotating=rotate.visible;
+    const radial=hit.point.clone().sub(origin);
+    radial.addScaledVector(axis,-radial.dot(axis));
+    const tangent=rotating?axis.clone().cross(radial):axis.clone().multiplyScalar(root.scale.x);
+    const reference=rotating?hit.point:origin;
+    const screenVector=this.poseScreen(reference.clone().addScaledVector(tangent,.05))
+      .sub(this.poseScreen(reference)).multiplyScalar(20);
+    const normal=this.camera.getWorldDirection(new V()).negate();
+    const plane=rotating?new T.Plane().setFromNormalAndCoplanarPoint(axis,origin):null;
+    const ray=this.ray(e.offsetX,e.offsetY).ray;
+    const start=plane&&Math.abs(axis.dot(ray.direction))>.12?ray.intersectPlane(plane,new V()):null;
+    this.drag={tool:'PoseHandle',pointerId:e.pointerId,sx:e.offsetX,sy:e.offsetY,
+      axis,origin,rotating,plane,start:start?.sub(origin),screenVector,scale:root.scale.x,
+      towardCamera:axis.dot(normal)>=0?1:-1,quaternion:orientation.quaternion.clone()};
+    this.canvas.style.cursor='grabbing';
+  }
+  dragPose(x,y){
+    const d=this.drag;
+    const delta=new T.Vector2(x-d.sx,y-d.sy);
+    const length=d.screenVector.lengthSq();
+    const amount=length>=16?delta.dot(d.screenVector)/length:-delta.y*d.towardCamera/62;
+    if(d.rotating){
+      const end=d.start&&this.ray(x,y).ray.intersectPlane(d.plane,new V());
+      let angle=amount;
+      if(end){
+        end.sub(d.origin);
+        angle=Math.atan2(d.axis.dot(new V().crossVectors(d.start,end)),d.start.dot(end));
+      }
+      const q=new T.Quaternion().setFromAxisAngle(d.axis,angle).multiply(d.quaternion);
+      const euler=new T.Euler().setFromQuaternion(q,'ZYX');
+      this.writePoseFields(3,[euler.x,euler.y,euler.z].map(rad=>rad*180/Math.PI));
+    }else{
+      this.writePoseFields(0,d.origin.clone().addScaledVector(d.axis,amount*d.scale).toArray());
+    }
+    this.updatePoseEstimate();
   }
   async publishPoseEstimate(){
     const estimate=this.poseEstimate;
     if(!estimate||estimate.sending)return;
-    const [roll,pitch,yaw]=this.poseEstimateAngles();
-    if(![roll,pitch,yaw].every(Number.isFinite))return;
-    this.lockPoseHeading();
+    const values=this.readPoseEstimate();
+    if(!values.every(Number.isFinite))return;
+    const [x,y,z,roll,pitch,yaw]=values;
+    const rad=Math.PI/180;
     estimate.sending=true;
     const button=$('pose3d').querySelector('[type=submit]');
     button.disabled=true;
     try{
-      await publish('SetInitialPose3D',estimate.point,yaw,roll,pitch);
+      await publish('SetInitialPose3D',new V(x,y,z),yaw*rad,roll*rad,pitch*rad);
       if(this.poseEstimate===estimate){
         const status=$('message').textContent;
         setTool('Interact');message(status);
@@ -364,15 +474,6 @@ class Viewer {
       if(toolData(tool)['Single click'])setTool('Interact');
       await publish(tool,p,0);return;
     }
-    if(tool==='SetInitialPose3D'){
-      if(state.tool!==tool)return;
-      if(!this.poseEstimate){
-        const point=this.pickCloudPoint(x,y);
-        if(point)this.startPoseEstimate(point);
-        else message('No visible point cloud point at the cursor.');
-      }else if(this.poseEstimate.aiming&&this.aimPoseEstimate(x,y))this.lockPoseHeading();
-      return;
-    }
     const {p}=this.pick(x,y);
     if(!p)return;
     if(tool==='FocusCamera'){this.focus(p);setTool('Interact')}
@@ -390,10 +491,8 @@ class Viewer {
   }
   events(){
     const c=this.canvas;c.tabIndex=0;
-    $('pose3d').oninput=e=>{
-      if(e.target.name==='yaw'&&Number.isFinite(e.target.valueAsNumber))this.lockPoseHeading();
-      this.updatePoseEstimate();
-    };
+    $('pose3d').oninput=()=>this.updatePoseEstimate();
+    $('pose3dMode').onchange=e=>this.setPoseMode(e.target.value);
     $('pose3d').onsubmit=e=>{e.preventDefault();this.publishPoseEstimate()};
     $('cancelPose3d').onclick=()=>setTool('Interact');
     for(const event of ['pointerdown','pointerup','pointermove'])c.addEventListener(event,()=>{
@@ -404,7 +503,12 @@ class Viewer {
     c.onpointerdown=e=>{
       if(this.drag||e.button>2)return;
       c.focus();c.setPointerCapture(e.pointerId);
-      const tool=e.altKey?'MoveCamera':state.tool;
+      const hit=e.button===0&&!e.altKey&&this.pickPoseHandle(e.offsetX,e.offsetY);
+      if(hit){
+        this.startPoseDrag(hit,e);
+        e.preventDefault();return;
+      }
+      const tool=e.altKey||state.tool==='SetInitialPose3D'?'MoveCamera':state.tool;
       if(e.button===2&&tool==='Measure'){this.clearGuide();return}
       this.drag={button:e.button,sx:e.offsetX,sy:e.offsetY,x:e.offsetX,y:e.offsetY,
         tool:e.button===0?tool:'MoveCamera'};
@@ -428,7 +532,12 @@ class Viewer {
           this.pointHoverFrame=0;this.hoverPoint();
         });
       }
-      if(this.poseEstimate?.aiming&&(!this.drag||this.drag.tool==='SetInitialPose3D'))this.aimPoseEstimate(e.offsetX,e.offsetY);
+      if(this.poseEstimate&&!this.drag)
+        c.style.cursor=!e.altKey&&this.pickPoseHandle(e.offsetX,e.offsetY)?'grab':'default';
+      if(this.drag?.tool==='PoseHandle'){
+        if(this.drag.pointerId===e.pointerId)this.dragPose(e.offsetX,e.offsetY);
+        return;
+      }
       const d=this.drag;if(!d)return;
       const {offsetX:x,offsetY:y}=e;
       if(d.tool==='MoveCamera'||d.tool==='Interact')this.motion(x-d.x,y-d.y,e);
@@ -443,11 +552,23 @@ class Viewer {
     c.onpointerup=e=>{
       if(!this.drag)return;
       const t=this.drag.tool;
-      if(!['Interact','MoveCamera'].includes(t))this.clickAction(t,e.offsetX,e.offsetY,e).catch(err=>message(err.message));
+      if(t==='PoseHandle'){
+        if(this.drag.pointerId!==e.pointerId)return;
+        c.style.cursor=this.pickPoseHandle(e.offsetX,e.offsetY)?'grab':'default';
+      }else if(!['Interact','MoveCamera'].includes(t))this.clickAction(t,e.offsetX,e.offsetY,e).catch(err=>message(err.message));
       this.drag=null;this.focal.visible=false;$('rubber').hidden=true;
     };
-    c.onpointercancel=()=>{this.drag=null;this.clearGuide();this.focal.visible=false};
-    c.onwheel=e=>{e.preventDefault();this.zoom(Math.exp(clamp(e.deltaY,-400,400)*.0015))};
+    c.onlostpointercapture=e=>{
+      if(this.drag?.tool!=='PoseHandle'||this.drag.pointerId!==e.pointerId)return;
+      this.drag=null;c.style.cursor='default';
+    };
+    c.onpointercancel=e=>{
+      if(this.drag?.tool==='PoseHandle'&&this.drag.pointerId!==e.pointerId)return;
+      this.drag=null;this.focal.visible=false;
+      if(this.poseEstimate)c.style.cursor='default';
+      else this.clearGuide();
+    };
+    c.onwheel=e=>{e.preventDefault();if(this.drag?.tool!=='PoseHandle')this.zoom(Math.exp(clamp(e.deltaY,-400,400)*.0015))};
     c.ondblclick=e=>{if(['Interact','MoveCamera'].includes(state.tool))this.focus(this.pick(e.offsetX,e.offsetY).p)};
     window.addEventListener('keyup',e=>this.downKeys.delete(e.key.toLowerCase()));
     window.addEventListener('blur',()=>this.downKeys.clear());

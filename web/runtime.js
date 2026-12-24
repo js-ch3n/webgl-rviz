@@ -47,7 +47,9 @@ function updateSync(){
 $('source').onchange=()=>{state.syncSource=$('source').value;state.revision++};
 $('sync').onchange=()=>{updateSync();state.revision++};
 function resetScene(){
-  state.revision++;state.transforms={};state.selection=[];view.clearGuide();renderSelection();
+  state.revision++;state.transforms={};state.selection=[];
+  if(view.poseEstimate)setTool('Interact');else view.clearGuide();
+  renderSelection();
   for(const layer of state.layers.values()){
     const seq=layer.seq;layer.reset();
     if(state.resetTime)layer.seq=seq;
