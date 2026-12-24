@@ -1,6 +1,6 @@
 <launch>
   <arg name="port" default="8766" />
-  <arg name="bind" default="127.0.0.1" />
+  <arg name="bind" default="0.0.0.0" />
   <arg name="allow_remote_tools" default="false" />
   <arg name="config" default="" />
   <arg name="open_browser" default="true" />

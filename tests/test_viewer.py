@@ -42,12 +42,12 @@ class LaunchTests(unittest.TestCase):
                     return self.send_error(404)
                 self.send_response(200)
                 self.end_headers()
-                self.wfile.write(json.dumps(dict(boot='test',topics=[],frames=[],master=True,classic=True)).encode())
+                self.wfile.write(json.dumps(dict(boot='test',topics=[],frames=[],master=True,classic=True,bind="0.0.0.0")).encode())
 
             def log_message(self,*args):
                 pass
 
-        with HTTPServer(('127.0.0.1',0),Server) as server:
+        with HTTPServer(('0.0.0.0',0),Server) as server:
             thread = threading.Thread(target=server.serve_forever,daemon=True)
             thread.start()
             try:

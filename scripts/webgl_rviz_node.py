@@ -16,7 +16,7 @@ import tf2_ros
 import yaml
 from webgl_rviz_classic import Tools, resources, load_config, save_config, native_default
 from webgl_rviz_messages import KINDS, decode, update_markers, vec
-from webgl_rviz_browser import bind_ipv4, show_viewer
+from webgl_rviz_browser import DEFAULT_BIND_ADDRESS, bind_ipv4, show_viewer
 
 ROOT = Path(__file__).resolve().parents[1]/'web'
 if not (ROOT/'index.html').is_file():
@@ -339,7 +339,7 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == '__main__':
     rospy.init_node('webgl_rviz',anonymous=True)
     port = int(rospy.get_param('~port',8766))
-    bind_address = bind_ipv4(rospy.get_param('~bind','127.0.0.1'))
+    bind_address = bind_ipv4(rospy.get_param('~bind',DEFAULT_BIND_ADDRESS))
     allow_remote_tools = rospy.get_param('~allow_remote_tools',False)
     config = rospy.get_param('~config','') or os.environ.get('WEBGL_RVIZ_CONFIG','')
     if config:

@@ -6,6 +6,9 @@ import shutil
 import subprocess
 
 
+DEFAULT_BIND_ADDRESS = "0.0.0.0"
+
+
 def bind_ipv4(value):
     address = IPv4Address(value)
     if address.is_unspecified:
@@ -19,7 +22,7 @@ def browser_address(bind_address):
     return '127.0.0.1' if bind_address=='0.0.0.0' else bind_address
 
 
-def show_viewer(port, auto_open, bind_address='127.0.0.1'):
+def show_viewer(port, auto_open, bind_address=DEFAULT_BIND_ADDRESS):
     url = 'http://%s:%d/' % (browser_address(bind_address),port)
     print('Web RViz  '+url, flush=True)
     if bind_address=='0.0.0.0':
