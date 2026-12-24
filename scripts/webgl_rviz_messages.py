@@ -24,7 +24,6 @@ KINDS = {
     'visualization_msgs/Marker': 'marker',
     'visualization_msgs/MarkerArray': 'marker',
 }
-MAX_POINTS = 24000
 TYPES = {1:'i1', 2:'u1', 3:'i2', 4:'u2', 5:'i4', 6:'u4', 7:'f4', 8:'f8'}
 
 
@@ -54,10 +53,6 @@ def preview(v, depth=0):
     return str(v)[:320]
 
 
-def subsample(n):
-    return max(1, (n + MAX_POINTS - 1) // MAX_POINTS)
-
-
 def pack_cloud(x, y, z, intensity, source_size):
     a = np.empty((len(x), 4), dtype='<f4')
     a[:, 0], a[:, 1], a[:, 2] = x, y, z
@@ -83,7 +78,7 @@ def cloud2(m):
                        offsets=[fields[k].offset for k in keys],
                        formats=[endian+TYPES[fields[k].datatype] for k in keys]))
     data = np.ndarray((m.height,m.width), dt, m.data, strides=(m.row_step,m.point_step))
-    a = data.reshape(-1)[::subsample(data.size)]
+    a = data.reshape(-1)
     values = a[extra] if extra else None
     if rgb and extra == rgb:
         values = values.view(endian+'u4') & 0xffffff
@@ -101,7 +96,7 @@ def livox(raw):
     n, = struct.unpack_from('<I', raw, 32+size)
     dt = np.dtype([('time','<u4'), ('x','<f4'), ('y','<f4'), ('z','<f4'),
                    ('intensity','u1'), ('tag','u1'), ('line','u1')])
-    a = np.frombuffer(raw, dt, n, 36+size)[::subsample(n)]
+    a = np.frombuffer(raw, dt, n, 36+size)
     info, data = pack_cloud(a['x'],a['y'],a['z'],a['intensity'],n)
     return frame, rospy.Time(sec,ns), info, data
 
@@ -109,7 +104,7 @@ def livox(raw):
 def scan(m):
     ranges = np.asarray(m.ranges, dtype=np.float32)
     i = np.flatnonzero(np.isfinite(ranges) & (ranges >= m.range_min) &
-                       (ranges <= m.range_max))[::subsample(len(ranges))]
+                       (ranges <= m.range_max))
     angle = m.angle_min + m.angle_increment*i
     intensity = np.asarray(m.intensities)[i] if len(m.intensities)==len(ranges) else None
     return pack_cloud(ranges[i]*np.cos(angle), ranges[i]*np.sin(angle), 0, intensity, len(ranges))
@@ -150,8 +145,8 @@ def decode(typ, raw):
         info,data = image_data(m)
     elif typ=='sensor_msgs/PointCloud':
         n = len(m.points)
-        xyz = np.asarray([vec(p) for p in m.points[::subsample(n)]],dtype='<f4').reshape(-1,3)
-        intensity = next((c.values[::subsample(n)] for c in m.channels
+        xyz = np.asarray([vec(p) for p in m.points],dtype='<f4').reshape(-1,3)
+        intensity = next((c.values for c in m.channels
                           if c.name=='intensity' and len(c.values)==n),None)
         info,data = pack_cloud(*xyz.T,intensity,n)
     elif kind == 'cloud':

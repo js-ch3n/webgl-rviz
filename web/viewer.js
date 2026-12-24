@@ -272,7 +272,8 @@ class Display {
     const c=this.group.children;
     if(!this.cloud)return;
     const seconds=this.data['Decay Time'];
-    while(c.length&&((seconds===0?c.length>1:state.ros-c[0].userData.time>seconds)||this.count>1600000||c.length>500))this.dropCloud();
+    while(c.length&&((seconds===0?c.length>1:state.ros-c[0].userData.time>seconds)||
+      (c.length>1&&this.count>1600000)||c.length>500))this.dropCloud();
   }
   points(a,m){
     const d=this.data;

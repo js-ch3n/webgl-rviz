@@ -114,7 +114,7 @@ roslaunch webgl_rviz webgl_rviz.launch port:=8766 open_browser:=true
 ## 兼容范围与测试
 
 - 支持 Grid、Axes、Group、TF、PointCloud、PointCloud2、LaserScan、Odometry、Pose、PoseArray、PoseWithCovariance、PointStamped、Path、Polygon、GridCells、Map、常用 Marker / MarkerArray 形状，以及 Image 的常用 8 位格式和压缩图像。
-- 浏览器不能直接运行原生 Qt / OGRE 插件。RobotModel、InteractiveMarkers、相机投影、外部网格和协方差椭球等尚未实现。部分材质、点样式、时间同步和面板停靠行为与原生有差异。网络传输使用 TCPROS。点云单帧最多采样 24,000 点，历史缓冲设有上限。
+- 浏览器不能直接运行原生 Qt / OGRE 插件。RobotModel、InteractiveMarkers、相机投影、外部网格和协方差椭球等尚未实现。部分材质、点样式、时间同步和面板停靠行为与原生有差异。网络传输使用 TCPROS。单帧点云保留所有有效点，历史缓冲设有上限。Publish Point 仅在命中可选点云时发布该采样点的坐标。
 - 可读写常用的 RViz YAML 配置。已有 Qt 窗口布局数据随配置保留，浏览器不重建完整 Qt 二进制窗口状态。网页端的 Recent Configs 缓存在该站点的浏览器本地存储中。
 - 在仓库根目录运行 `python3 -m unittest discover -s tests -v` 可离线检查配置、编码、工具消息和 Bash 启动器。另已用隔离 ROS Master、原生 RViz 和浏览器做配置往返及操作测试。
 

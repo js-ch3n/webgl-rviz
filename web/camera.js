@@ -10,7 +10,7 @@ const hints={
   Measure:'Click on two points to measure their distance. Right-click to reset.',
   SetInitialPose:'Click and drag to set the initial pose.',
   SetGoal:'Click and drag to set the goal.',
-  PublishPoint:'Click on an object to publish its 3D position.'
+  PublishPoint:'Click on a visible point cloud to publish a point.'
 };
 function defaultView(type='Orbit'){
   const v={Class:'rviz/'+type,Name:'Current View',Value:type+' (rviz)','Near Clip Distance':.01,'Target Frame':fixed};
@@ -201,6 +201,39 @@ class Viewer {
     }
     return best||{p:this.ground(x,y),label:'Grid'};
   }
+  pickCloudPoint(x,y){
+    const camera=this.camera;
+    camera.updateMatrixWorld();
+    const projection=camera.projectionMatrix;
+    const viewProjection=new T.Matrix4().multiplyMatrices(projection,camera.matrixWorldInverse);
+    const clip=new T.Vector4(), world=new V();
+    const ratio=this.renderer.getPixelRatio();
+    let nearest=Infinity, point=null;
+    for(const layer of state.layers.values()){
+      if(!layer.cloud||!layer.enabled||!layer.group.visible||layer.data.Selectable===false)continue;
+      for(const obj of layer.group.children){
+        const {size,pixels,sphere,opacity}=obj.material.uniforms;
+        if(!obj.visible||opacity.value<=0)continue;
+        const {attributes,drawRange}=obj.geometry;
+        for(let i=drawRange.start;i<drawRange.start+drawRange.count;i++){
+          world.fromBufferAttribute(attributes.position,i).applyMatrix4(obj.matrixWorld);
+          clip.set(world.x,world.y,world.z,1).applyMatrix4(viewProjection);
+          const {w}=clip;
+          if(w<=0||Math.abs(clip.x)>w||Math.abs(clip.y)>w||Math.abs(clip.z)>w)continue;
+          const depth=clip.z/w;
+          if(depth>=nearest)continue;
+          // Match the point shader's size and circular mask in canvas pixels.
+          const diameter=size.value*(pixels.value>0?1:projection.elements[5]*-pixels.value/w);
+          const radius=Math.max(1,diameter)/(2*ratio);
+          const dx=Math.abs((clip.x/w+1)*this.w/2-x),dy=Math.abs((1-clip.y/w)*this.h/2-y);
+          if(dx>radius||dy>radius)continue;
+          if((sphere.value>.5||pixels.value>0)&&dx*dx+dy*dy>radius*radius)continue;
+          nearest=depth;point=world.clone();
+        }
+      }
+    }
+    return point;
+  }
   focus(p){
     if(!p)return;
     if(orbitMode(typeOf(state.current))||this.camera.isOrthographicCamera)this.translate(p.clone().sub(this.target));
@@ -248,13 +281,15 @@ class Viewer {
       setTool('Interact');
       await publish(tool,p,Math.atan2(q.y-p.y,q.x-p.x));return;
     }
+    if(tool==='PublishPoint'){
+      const p=this.pickCloudPoint(x,y);
+      if(!p){message('No visible point cloud point at the cursor.');return}
+      if(toolData(tool)['Single click'])setTool('Interact');
+      await publish(tool,p,0);return;
+    }
     const {p}=this.pick(x,y);
     if(!p)return;
     if(tool==='FocusCamera'){this.focus(p);setTool('Interact')}
-    if(tool==='PublishPoint'){
-      if(toolData(tool)['Single click'])setTool('Interact');
-      await publish(tool,p,0);
-    }
     if(tool==='Measure'){
       if(this.measure.length===2)this.clearGuide();
       this.measure.push(p);
