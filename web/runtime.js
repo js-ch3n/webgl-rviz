@@ -1,5 +1,7 @@
 'use strict';
-const client=crypto.randomUUID(),decoder=new TextDecoder();
+// getRandomValues is also available when opening the viewer over LAN HTTP.
+const client=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
+const decoder=new TextDecoder();
 let lastCatalog='',lastStatus='',lastTf=0,nextUpdate=0,stopped=false,discovering=false;
 async function post(path,payload){
   const r=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json','X-RViz-Session':state.boot},
@@ -7,10 +9,14 @@ async function post(path,payload){
   if(!r.ok)throw Error('RViz '+path+' failed ('+r.status+').');
   return r;
 }
-async function publish(tool,p,yaw){
+async function publish(tool,p,yaw,roll=0,pitch=0){
   const options=toolData(tool);
   const args={tool,topic:options.Topic,frame:state.global['Fixed Frame'],pose:[p.x,p.y,p.z,yaw],
     stddev:[options['X std deviation'],options['Y std deviation'],options['Theta std deviation']]};
+  if(tool==='SetInitialPose3D'){
+    args.pose=[p.x,p.y,p.z,roll,pitch,yaw];
+    args.stddev=['X','Y','Z','Roll','Pitch','Theta'].map(axis=>options[axis+' std deviation']);
+  }
   const result=await (await post('tool',args)).json();
   message('Published to '+result.topic+' at '+fmt(tuple(p))+(result.connected?'':' (no subscribers)'));
 }
@@ -272,7 +278,14 @@ function snapshot(){
 async function start(){
   try{
     const data=await (await fetch('/api/config')).json();
-    if(data.config)loadConfig(data.config,data.name);
+    if(data.config){
+      const tools=data.config['Visualization Manager'].Tools;
+      if(data.native_default&&Array.isArray(tools)&&!tools.some(t=>typeOf(t)==='SetInitialPose3D')){
+        const index=tools.findIndex(t=>typeOf(t)==='SetInitialPose');
+        tools.splice(index<0?tools.length:index+1,0,makeTool('SetInitialPose3D'));
+      }
+      loadConfig(data.config,data.name);
+    }
     else loadConfig({'Visualization Manager':{Displays:[makeData('Grid')]}},'default.rviz');
     await discover();setInterval(discover,2200);poll();
   }catch(e){console.error(e);notice('RViz',e.message)}

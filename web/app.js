@@ -11,6 +11,8 @@ document.addEventListener('error',e=>{
 function makeTool(t){
   return {Class:'rviz/'+t,...({
     Interact:{'Hide Inactive Objects':true},SetInitialPose:{Topic:'/initialpose','X std deviation':.5,'Y std deviation':.5,'Theta std deviation':.261799},
+    SetInitialPose3D:{Topic:'/initialpose','X std deviation':.5,'Y std deviation':.5,'Z std deviation':.5,
+      'Roll std deviation':.261799,'Pitch std deviation':.261799,'Theta std deviation':.261799},
     SetGoal:{Topic:'/move_base_simple/goal'},PublishPoint:{Topic:'/clicked_point','Single click':true}
   })[t]};
 }
@@ -153,12 +155,13 @@ $('add').onclick=addDialog;$('duplicate').onclick=duplicate;$('rename').onclick=
 
 function toolbar(){
   const bar=$('toolbar');bar.replaceChildren();
-  const widths={Interact:87,MoveCamera:122,Select:79,FocusCamera:123,Measure:91,SetInitialPose:141,SetGoal:116,PublishPoint:108};
+  const widths={Interact:87,MoveCamera:122,Select:79,FocusCamera:123,Measure:91,SetInitialPose:141,SetInitialPose3D:141,SetGoal:116,PublishPoint:108};
   for(const tool of state.tools){
     const type=typeOf(tool);
     if(!Object.hasOwn(names,type))continue;
     const b=document.createElement('button');b.dataset.tool=type;b.title=names[type];
-    b.innerHTML=icon(type)+names[type];b.style.width=widths[type]+'px';b.onclick=()=>setTool(type);bar.append(b);
+    b.innerHTML=icon(type==='SetInitialPose3D'?'SetInitialPose':type)+names[type];
+    b.style.width=widths[type]+'px';b.onclick=()=>setTool(type);bar.append(b);
   }
   bar.insertAdjacentHTML('beforeend','<div class="separator"></div>');
   for(const [id,title] of [['plus','Add Tool'],['minus','Remove Tool'],['visibility','Tool Visibility']]){
@@ -335,6 +338,9 @@ document.querySelectorAll('#menubar button').forEach((b,i)=>{
 });
 document.addEventListener('pointerdown',e=>{if(!e.target.closest('#menu,#menubar'))hideMenu()});
 document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&state.tool==='SetInitialPose3D'&&!dialog.open){
+    setTool('Interact');return;
+  }
   if(dialog.open||e.target.matches('input,select,textarea'))return;
   const k=e.key.toLowerCase();
   if(k==='escape'){hideMenu();setTool('Interact');return}

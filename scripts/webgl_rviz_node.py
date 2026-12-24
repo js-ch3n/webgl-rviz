@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Loopback ROS 1 bridge for the RViz Classic WebGL frontend."""
+"""ROS 1 bridge for the RViz Classic WebGL frontend."""
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import count
@@ -16,7 +16,7 @@ import tf2_ros
 import yaml
 from webgl_rviz_classic import Tools, resources, load_config, save_config, native_default
 from webgl_rviz_messages import KINDS, decode, update_markers, vec
-from webgl_rviz_browser import show_viewer
+from webgl_rviz_browser import bind_ipv4, show_viewer
 
 ROOT = Path(__file__).resolve().parents[1]/'web'
 if not (ROOT/'index.html').is_file():
@@ -262,9 +262,9 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):
         pass
 
-    def local(self):
+    def allowed_origin(self):
         host = self.headers.get('Host','')
-        if host not in ('localhost:%d'%port,'127.0.0.1:%d'%port):
+        if host not in allowed_hosts:
             self.send_error(403)
             return False
         if self.headers.get('Origin','http://'+host) != 'http://'+host:
@@ -286,7 +286,7 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
     def do_GET(self):
-        if not self.local():
+        if not self.allowed_origin():
             return
         path = self.path.split('?',1)[0]
         if path == '/api/topics':
@@ -303,9 +303,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_error(404)
 
     def do_POST(self):
-        if not self.local():
+        if not self.allowed_origin():
             return
         try:
+            if self.path=='/api/tool' and (
+                not self.headers.get('Origin') or self.headers.get('X-RViz-Session')!=BOOT or
+                (not allow_remote_tools and self.client_address[0] not in ('127.0.0.1',bind_address))
+            ):
+                return self.send_error(403)
             n = int(self.headers.get('Content-Length','0'))
             if self.headers.get_content_type()!='application/json' or not 0<n<=4194304:
                 return self.send_error(400)
@@ -315,13 +320,11 @@ class Handler(BaseHTTPRequestHandler):
             if self.path=='/api/save':
                 return self.send_body(save_config(args).encode(),'text/plain; charset=utf-8')
             if self.path=='/api/tool':
-                if not self.headers.get('Origin') or self.headers.get('X-RViz-Session')!=BOOT:
-                    return self.send_error(403)
                 return self.send_body(encode(tool_server.publish(args)),'application/json')
             if self.path!='/api/frame':
                 return self.send_error(404)
             packet = frame_packet(args)
-        except (ValueError,TypeError,KeyError,AttributeError,yaml.YAMLError,RecursionError,rospy.ROSException):
+        except (ValueError,TypeError,KeyError,AttributeError,OverflowError,yaml.YAMLError,RecursionError,rospy.ROSException):
             return self.send_error(400)
         self.send_body(packet,'application/octet-stream')
 
@@ -329,18 +332,24 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == '__main__':
     rospy.init_node('webgl_rviz',anonymous=True)
     port = int(rospy.get_param('~port',8766))
+    bind_address = bind_ipv4(rospy.get_param('~bind','127.0.0.1'))
+    allow_remote_tools = rospy.get_param('~allow_remote_tools',False)
+    hosts = (bind_address,'localhost') if bind_address=='127.0.0.1' else (bind_address,)
+    allowed_hosts = {f'{host}:{port}' for host in hosts}
+    if port==80:
+        allowed_hosts.update(hosts)
     config = rospy.get_param('~config','') or os.environ.get('WEBGL_RVIZ_CONFIG','')
     if config:
         path = Path(config).expanduser()
         INITIAL = dict(name=path.name,config=load_config(path.read_text()))
     tool_server = Tools()
-    server = ThreadingHTTPServer(('127.0.0.1',port),Handler)
+    server = ThreadingHTTPServer((bind_address,port),Handler)
     buffer = tf2_ros.Buffer(debug=False)
     listener = tf2_ros.TransformListener(buffer,queue_size=100)
     registry = Topics()
     threading.Thread(target=registry.discover,daemon=True).start()
     threading.Thread(target=server.serve_forever,daemon=True).start()
-    show_viewer(port,rospy.get_param('~open_browser',True))
+    show_viewer(port,rospy.get_param('~open_browser',True),bind_address)
     rospy.spin()
     server.shutdown()
     server.server_close()

@@ -11,19 +11,19 @@ import sys
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT/'scripts'))
-from webgl_rviz_browser import show_viewer
+from webgl_rviz_browser import bind_ipv4, show_viewer
 
 
-def viewer_running(port):
+def viewer_running(port, bind_address='127.0.0.1'):
     # Do not reconnect to a server that uses a different browser protocol.
     with socket.socket() as probe:
         probe.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
         try:
-            probe.bind(('127.0.0.1',port))
+            probe.bind((bind_address,port))
             return False
         except OSError:
             pass
-    conn = http.client.HTTPConnection('127.0.0.1',port,timeout=2)
+    conn = http.client.HTTPConnection(bind_address,port,timeout=2)
     try:
         conn.request('GET','/api/topics')
         response = conn.getresponse()
@@ -40,7 +40,9 @@ def viewer_running(port):
 
 def main():
     parser = argparse.ArgumentParser(description='Open RViz Classic in a WebGL browser.')
-    parser.add_argument('--port',type=int,default=8766,help='HTTP port on 127.0.0.1 (default: 8766)')
+    parser.add_argument('--port',type=int,default=8766,help='HTTP port (default: 8766)')
+    parser.add_argument('--bind',type=bind_ipv4,default='127.0.0.1',help='Local private IPv4 address to listen on')
+    parser.add_argument('--allow-remote-tools',action='store_true',help='Allow LAN clients to publish ROS tool messages')
     parser.add_argument('-d','--display-config',type=Path,help='Open an RViz configuration at startup')
     parser.add_argument('--no-browser',action='store_true',help='Print the URL without opening a browser')
     args = parser.parse_args()
@@ -50,11 +52,11 @@ def main():
         if not args.display_config.is_file():
             parser.error('Config not found: '+str(args.display_config))
         os.environ['WEBGL_RVIZ_CONFIG'] = str(args.display_config.resolve())
-    if viewer_running(args.port):
-        if args.display_config:
-            parser.error('RViz is already running. Use File > Open Config or choose another --port.')
+    if viewer_running(args.port,args.bind):
+        if args.display_config or args.allow_remote_tools:
+            parser.error('RViz is already running. Restart it to change launch options or choose another --port.')
         print('Reusing the running Web RViz service.',flush=True)
-        show_viewer(args.port,not args.no_browser)
+        show_viewer(args.port,not args.no_browser,args.bind)
         return
     if not shutil.which('roslaunch') or os.environ.get('ROS_VERSION') != '1':
         parser.error('Source the ROS 1 environment first: source /opt/ros/noetic/setup.bash')
@@ -66,6 +68,8 @@ def main():
     # Some Noetic substitutions read sys.argv directly when resolving launch args.
     sys.argv = ['roslaunch',str(ROOT/'launch'/'webgl_rviz.launch'),
                 'port:='+str(args.port),
+                'bind:='+args.bind,
+                'allow_remote_tools:='+('true' if args.allow_remote_tools else 'false'),
                 'open_browser:='+('false' if args.no_browser else 'true')]
     import roslaunch
     socket.setdefaulttimeout(3.0)

@@ -1,9 +1,13 @@
 <launch>
   <arg name="port" default="8766" />
+  <arg name="bind" default="127.0.0.1" />
+  <arg name="allow_remote_tools" default="false" />
   <arg name="config" default="" />
   <arg name="open_browser" default="true" />
   <node pkg="webgl_rviz" type="webgl_rviz_node.py" name="webgl_rviz_$(arg port)" output="screen">
     <param name="port" type="int" value="$(arg port)" />
+    <param name="bind" type="str" value="$(arg bind)" />
+    <param name="allow_remote_tools" type="bool" value="$(arg allow_remote_tools)" />
     <param name="config" type="str" value="$(arg config)" />
     <param name="open_browser" type="bool" value="$(arg open_browser)" />
   </node>

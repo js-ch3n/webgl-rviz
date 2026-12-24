@@ -27,6 +27,14 @@
     <button class="rail" id="hideLeft" title="Hide Left Dock"></button>
     <section id="render">
       <div id="rubber" hidden></div>
+      <form id="pose3d" hidden>
+        <output id="pose3dPosition"></output>
+        <label>Roll (°) <input name="roll" type="number" step="any" required></label>
+        <label>Pitch (°) <input name="pitch" type="number" step="any" required></label>
+        <label>Yaw (°) <input name="yaw" type="number" step="any" required></label>
+        <button type="submit">Publish</button>
+        <button id="cancelPose3d" type="button">Cancel</button>
+      </form>
     </section>
     <button class="rail" id="hideRight" title="Hide Right Dock"></button>
     <div class="split v" id="rightSplit"></div>

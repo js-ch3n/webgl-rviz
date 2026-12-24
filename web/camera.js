@@ -3,13 +3,15 @@ const controllers=['FPS','FrameAligned','Orbit','ThirdPersonFollower','TopDownOr
 const orbitMode=t=>['Orbit','ThirdPersonFollower','XYOrbit'].includes(t);
 const publishPointCursor='url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'24\' height=\'24\' viewBox=\'0 0 24 24\'%3E%3Ccircle cx=\'12\' cy=\'12\' r=\'5\' fill=\'%232565b2\' stroke=\'white\' stroke-width=\'2\'/%3E%3C/svg%3E") 12 12, crosshair';
 const names={Interact:'Interact',MoveCamera:'Move Camera',Select:'Select',FocusCamera:'Focus Camera',
-  Measure:'Measure',SetInitialPose:'2D Pose Estimate',SetGoal:'2D Nav Goal',PublishPoint:'Publish Point'};
+  Measure:'Measure',SetInitialPose:'2D Pose Estimate',SetInitialPose3D:'3D Pose Estimate',
+  SetGoal:'2D Nav Goal',PublishPoint:'Publish Point'};
 const hints={
   Interact:'<b>Left-Click:</b> Rotate. <b>Middle-Click:</b> Move X/Y. <b>Right-Click/Mouse Wheel:</b> Zoom. <b>Shift:</b> More options.',
   Select:'<b>Left-Click:</b> Select. <b>Shift:</b> Add. <b>Ctrl:</b> Remove. <b>Alt:</b> Move camera.',
   FocusCamera:'Click on a point to focus the camera.',
   Measure:'Click on two points to measure their distance. Right-click to reset.',
   SetInitialPose:'Click and drag to set the initial pose.',
+  SetInitialPose3D:'Click a visible point cloud point to set XYZ.',
   SetGoal:'Click and drag to set the goal.',
   PublishPoint:'Click on a visible point cloud to publish a point.'
 };
@@ -141,6 +143,7 @@ class Viewer {
   clearGuide(){
     this.invalidate(true);
     clearGroup(this.guide);this.measure=[];this.goal=null;
+    this.poseEstimate=null;$('pose3d').hidden=true;
     $('rubber').hidden=true;
   }
   change(){
@@ -238,11 +241,75 @@ class Viewer {
     }
     return point;
   }
-  hoverPublishPoint(){
-    if(state.tool!=='PublishPoint'||!this.pointHover)return;
+  hoverPoint(){
+    if(!this.wantsPointHover()||!this.pointHover)return;
     const p=this.pickCloudPoint(...this.pointHover);
     this.canvas.style.cursor=p?publishPointCursor:'default';
-    message(p?'<b>Left-Click:</b> Select this point. ['+p.toArray().map(num).join(', ')+']':hints.PublishPoint,true);
+    message(p?'<b>Left-Click:</b> Select this point. ['+p.toArray().map(num).join(', ')+']':hints[state.tool],true);
+  }
+  wantsPointHover(){
+    return state.tool==='PublishPoint'||(state.tool==='SetInitialPose3D'&&!this.poseEstimate);
+  }
+  startPoseEstimate(point){
+    const form=$('pose3d');
+    form.reset();
+    for(const axis of ['roll','pitch','yaw'])form.elements[axis].value=0;
+    const preview=axes(this.scale()*64,this.scale()*2);
+    preview.position.copy(point);
+    this.guide.add(preview);
+    this.poseEstimate={point,preview,aiming:true,sending:false};
+    $('pose3dPosition').textContent='XYZ ['+point.toArray().map(num).join(', ')+'] · '+state.global['Fixed Frame'];
+    form.hidden=false;
+    this.canvas.style.cursor='crosshair';
+    message('Aim the heading with the mouse and click to lock it, or enter Yaw.');
+    this.invalidate(true);
+  }
+  aimPoseEstimate(x,y){
+    const {point}=this.poseEstimate;
+    const plane=new T.Plane(new V(0,0,1),-point.z);
+    const aim=this.ray(x,y).ray.intersectPlane(plane,new V());
+    if(!aim)return false;
+    aim.sub(point);
+    if(Math.hypot(aim.x,aim.y)<1e-6)return false;
+    $('pose3d').elements.yaw.value=(Math.atan2(aim.y,aim.x)*180/Math.PI).toFixed(2);
+    this.updatePoseEstimate();
+    return true;
+  }
+  poseEstimateAngles(){
+    const fields=$('pose3d').elements;
+    return ['roll','pitch','yaw'].map(axis=>fields[axis].valueAsNumber*Math.PI/180);
+  }
+  updatePoseEstimate(){
+    const [roll,pitch,yaw]=this.poseEstimateAngles();
+    if(![roll,pitch,yaw].every(Number.isFinite))return;
+    this.poseEstimate.preview.quaternion.setFromEuler(new T.Euler(roll,pitch,yaw,'ZYX'));
+    this.invalidate(true);
+  }
+  lockPoseHeading(){
+    this.poseEstimate.aiming=false;
+    this.canvas.style.cursor='default';
+    message('Adjust Roll, Pitch and Yaw, then click Publish. Esc cancels.');
+  }
+  async publishPoseEstimate(){
+    const estimate=this.poseEstimate;
+    if(!estimate||estimate.sending)return;
+    const [roll,pitch,yaw]=this.poseEstimateAngles();
+    if(![roll,pitch,yaw].every(Number.isFinite))return;
+    this.lockPoseHeading();
+    estimate.sending=true;
+    const button=$('pose3d').querySelector('[type=submit]');
+    button.disabled=true;
+    try{
+      await publish('SetInitialPose3D',estimate.point,yaw,roll,pitch);
+      if(this.poseEstimate===estimate){
+        const status=$('message').textContent;
+        setTool('Interact');message(status);
+      }
+    }catch(err){
+      if(this.poseEstimate===estimate)message(err.message);
+    }finally{
+      button.disabled=false;estimate.sending=false;
+    }
   }
   focus(p){
     if(!p)return;
@@ -297,6 +364,15 @@ class Viewer {
       if(toolData(tool)['Single click'])setTool('Interact');
       await publish(tool,p,0);return;
     }
+    if(tool==='SetInitialPose3D'){
+      if(state.tool!==tool)return;
+      if(!this.poseEstimate){
+        const point=this.pickCloudPoint(x,y);
+        if(point)this.startPoseEstimate(point);
+        else message('No visible point cloud point at the cursor.');
+      }else if(this.poseEstimate.aiming&&this.aimPoseEstimate(x,y))this.lockPoseHeading();
+      return;
+    }
     const {p}=this.pick(x,y);
     if(!p)return;
     if(tool==='FocusCamera'){this.focus(p);setTool('Interact')}
@@ -314,11 +390,17 @@ class Viewer {
   }
   events(){
     const c=this.canvas;c.tabIndex=0;
+    $('pose3d').oninput=e=>{
+      if(e.target.name==='yaw'&&Number.isFinite(e.target.valueAsNumber))this.lockPoseHeading();
+      this.updatePoseEstimate();
+    };
+    $('pose3d').onsubmit=e=>{e.preventDefault();this.publishPoseEstimate()};
+    $('cancelPose3d').onclick=()=>setTool('Interact');
     for(const event of ['pointerdown','pointerup','pointermove'])c.addEventListener(event,()=>{
       if(this.drag||event!=='pointermove')this.invalidate(true);
     });
     c.oncontextmenu=e=>e.preventDefault();
-    c.onpointerenter=()=>{if(this.measure.length!==2)message(hints[state.tool]||hints.Interact,true)};
+    c.onpointerenter=()=>{if(!this.poseEstimate&&this.measure.length!==2)message(hints[state.tool]||hints.Interact,true)};
     c.onpointerdown=e=>{
       if(this.drag||e.button>2)return;
       c.focus();c.setPointerCapture(e.pointerId);
@@ -335,17 +417,18 @@ class Viewer {
     };
     c.onpointerleave=()=>{
       this.pointHover=null;
-      if(state.tool==='PublishPoint'){
-        c.style.cursor='default';message(hints.PublishPoint);
+      if(this.wantsPointHover()){
+        c.style.cursor='default';message(hints[state.tool]);
       }
     };
     c.onpointermove=e=>{
-      if(state.tool==='PublishPoint'&&(!this.drag||this.drag.tool==='PublishPoint')){
+      if(this.wantsPointHover()&&(!this.drag||this.drag.tool===state.tool)){
         this.pointHover=[e.offsetX,e.offsetY];
         if(!this.pointHoverFrame)this.pointHoverFrame=requestAnimationFrame(()=>{
-          this.pointHoverFrame=0;this.hoverPublishPoint();
+          this.pointHoverFrame=0;this.hoverPoint();
         });
       }
+      if(this.poseEstimate?.aiming&&(!this.drag||this.drag.tool==='SetInitialPose3D'))this.aimPoseEstimate(e.offsetX,e.offsetY);
       const d=this.drag;if(!d)return;
       const {offsetX:x,offsetY:y}=e;
       if(d.tool==='MoveCamera'||d.tool==='Interact')this.motion(x-d.x,y-d.y,e);

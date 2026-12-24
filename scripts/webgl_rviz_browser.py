@@ -1,12 +1,20 @@
-"""Browser launch for WSL and desktop Linux. Only opens the loopback viewer."""
+"""Browser launch for WSL and desktop Linux."""
+from ipaddress import IPv4Address
 import os
 from pathlib import Path
 import shutil
 import subprocess
 
 
-def show_viewer(port, auto_open):
-    url = 'http://127.0.0.1:%d/' % port
+def bind_ipv4(value):
+    address = IPv4Address(value)
+    if not address.is_private or address.is_unspecified or address.is_reserved or address.is_multicast:
+        raise ValueError('Use a private local IPv4 address, such as 192.168.1.20.')
+    return str(address)
+
+
+def show_viewer(port, auto_open, bind_address='127.0.0.1'):
+    url = 'http://%s:%d/' % (bind_address,port)
     print('Web RViz  '+url, flush=True)
     if not auto_open:
         return

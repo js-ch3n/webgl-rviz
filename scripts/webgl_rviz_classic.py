@@ -1,4 +1,4 @@
-"""RViz configuration exchange, local Qt resources and the three ROS tools."""
+"""RViz configuration exchange, local Qt resources and ROS tools."""
 from pathlib import Path
 import math
 import re
@@ -14,7 +14,7 @@ from geometry_msgs.msg import PointStamped, PoseStamped, PoseWithCovarianceStamp
 def native_default():
     try:
         path = Path(rospkg.RosPack().get_path('rviz'))/'default.rviz'
-        return dict(name=path.name,config=load_config(path.read_text()))
+        return dict(name=path.name,config=load_config(path.read_text()),native_default=True)
     except (rospkg.ResourceNotFound,OSError,ValueError,yaml.YAMLError):
         return {}
 
@@ -72,7 +72,8 @@ def save_config(config):
 
 class Tools:
     """Publish only RViz's user-initiated point, pose and navigation tools."""
-    classes = {'PublishPoint':PointStamped,'SetGoal':PoseStamped,'SetInitialPose':PoseWithCovarianceStamped}
+    classes = {'PublishPoint':PointStamped,'SetGoal':PoseStamped,'SetInitialPose':PoseWithCovarianceStamped,
+               'SetInitialPose3D':PoseWithCovarianceStamped}
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -84,8 +85,13 @@ class Tools:
         frame = args['frame']
         if not re.fullmatch(r'/?[a-zA-Z][a-zA-Z0-9_/]{0,198}',topic) or not frame or len(frame)>200:
             raise ValueError('Invalid topic or frame')
-        x,y,z,yaw = map(float,args['pose'])
-        if not all(math.isfinite(n) for n in [x,y,z,yaw]):
+        is_3d = tool=='SetInitialPose3D'
+        if is_3d:
+            x,y,z,roll,pitch,yaw = map(float,args['pose'])
+        else:
+            x,y,z,yaw = map(float,args['pose'])
+            roll = pitch = 0
+        if not all(math.isfinite(n) for n in (x,y,z,roll,pitch,yaw)):
             raise ValueError('Invalid pose')
         cls = self.classes[tool]
         msg = cls()
@@ -95,14 +101,23 @@ class Tools:
             msg.point.x,msg.point.y,msg.point.z = x,y,z
         else:
             pose = msg.pose
-            if tool=='SetInitialPose':
-                sx,sy,sa = map(float,args['stddev'])
-                if not all(0<=n<1e6 for n in (sx,sy,sa)):
+            if tool in ('SetInitialPose','SetInitialPose3D'):
+                stddev = tuple(map(float,args['stddev']))
+                indices = (0,7,14,21,28,35) if is_3d else (0,7,35)
+                if len(stddev)!=len(indices) or not all(0<=n<1e6 for n in stddev):
                     raise ValueError('Invalid covariance')
-                pose.covariance[0],pose.covariance[7],pose.covariance[35] = sx*sx,sy*sy,sa*sa
+                for index,value in zip(indices,stddev):
+                    pose.covariance[index] = value*value
                 pose = pose.pose
             pose.position.x,pose.position.y = x,y
-            pose.orientation.z,pose.orientation.w = math.sin(yaw/2),math.cos(yaw/2)
+            if is_3d:
+                pose.position.z = z
+            sr,sp,sy = (math.sin(a/2) for a in (roll,pitch,yaw))
+            cr,cp,cy = (math.cos(a/2) for a in (roll,pitch,yaw))
+            pose.orientation.x = sr*cp*cy - cr*sp*sy
+            pose.orientation.y = cr*sp*cy + sr*cp*sy
+            pose.orientation.z = cr*cp*sy - sr*sp*cy
+            pose.orientation.w = cr*cp*cy + sr*sp*sy
         with self.lock:
             old = self.publishers.get(tool)
             if not old or old[0]!=topic:

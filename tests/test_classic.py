@@ -1,5 +1,6 @@
 """Offline interoperability tests for the RViz Classic branch."""
 import json
+import math
 from pathlib import Path
 import sys
 import unittest
@@ -54,3 +55,19 @@ class ClassicTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             tools.publish(dict(params,tool='SetGoal',pose=[float('nan'),0,0,0]))
         self.assertEqual(sink.publish.call_count,3)
+
+    @patch('rospy.Time.now',return_value=0)
+    @patch('rospy.Publisher')
+    def test_3d_initial_pose_preserves_height_and_fixed_axis_rotation(self,publisher,clock):
+        sink=Mock(resolved_name='/initialpose')
+        sink.get_num_connections.return_value=1
+        publisher.return_value=sink
+        Tools().publish(dict(tool='SetInitialPose3D',topic='/initialpose',frame='map',
+                             pose=[2,1,3,math.pi/2,0,math.pi/2],stddev=[1,2,3,4,5,6]))
+        msg=sink.publish.call_args.args[0]
+        self.assertEqual(msg.header.frame_id,'map')
+        self.assertEqual((msg.pose.pose.position.x,msg.pose.pose.position.y,msg.pose.pose.position.z),(2,1,3))
+        q=msg.pose.pose.orientation
+        for actual,expected in zip((q.x,q.y,q.z,q.w),(.5,.5,.5,.5)):
+            self.assertAlmostEqual(actual,expected)
+        self.assertEqual(msg.pose.covariance[::7],[1,4,9,16,25,36])
