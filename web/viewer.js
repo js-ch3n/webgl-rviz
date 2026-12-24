@@ -60,6 +60,46 @@ function polyline(a,color) {
   g.setAttribute('position',new T.BufferAttribute(a,3));
   return new T.Line(g,new T.LineBasicMaterial({color}));
 }
+function billboardPath(positions,color,width,opacity) {
+  const count=positions.length/3;
+  const vertices=new Float32Array(count*6), tangents=new Float32Array(count*6);
+  const sides=new Float32Array(count*2), indices=new Uint32Array(Math.max(0,count-1)*6);
+  for(let i=0;i<count;i++){
+    const prev=Math.max(0,i-1)*3,next=Math.min(count-1,i+1)*3;
+    for(let side=0;side<2;side++){
+      const j=i*2+side;
+      sides[j]=side?1:-1;
+      vertices.set(positions.subarray(i*3,i*3+3),j*3);
+      for(let axis=0;axis<3;axis++)tangents[j*3+axis]=positions[next+axis]-positions[prev+axis];
+    }
+    if(i<count-1)indices.set([i*2,i*2+1,i*2+2,i*2+1,i*2+3,i*2+2],i*6);
+  }
+  const geo=new T.BufferGeometry();
+  geo.setAttribute('position',new T.BufferAttribute(vertices,3));
+  geo.setAttribute('tangentDirection',new T.BufferAttribute(tangents,3));
+  geo.setAttribute('sideSign',new T.BufferAttribute(sides,1));
+  geo.setIndex(new T.BufferAttribute(indices,1));
+  const material=new T.ShaderMaterial({
+    side:T.DoubleSide,transparent:opacity<1,depthWrite:opacity>=1,
+    uniforms:{tint:{value:color},width:{value:width},alpha:{value:opacity}},
+    vertexShader:`
+      attribute vec3 tangentDirection;
+      attribute float sideSign;
+      uniform float width;
+      void main(){
+        vec4 p=modelViewMatrix*vec4(position,1.);
+        vec3 facing=isOrthographic?vec3(0.,0.,1.):-p.xyz;
+        vec3 sideways=cross(facing,mat3(modelViewMatrix)*tangentDirection);
+        float magnitude=length(sideways);
+        if(magnitude>0.)p.xyz+=sideways/magnitude*(width*.5*sideSign);
+        gl_Position=projectionMatrix*p;
+      }`,
+    fragmentShader:'uniform vec3 tint; uniform float alpha; void main(){gl_FragColor=vec4(tint,alpha);}'
+  });
+  const mesh=new T.Mesh(geo,material);
+  mesh.frustumCulled=false;
+  return mesh;
+}
 function markerObject(m) {
   const g=new T.Group(), color=new T.Color(...m.color);
   const [sx,sy,sz]=m.scale, points=m.points.map(p=>new V(...p));
@@ -323,6 +363,45 @@ class Display {
     const keep=this.type==='Odometry'?(d.Keep||5000):(d['History Length']||1);
     while(this.group.children.length>Math.min(keep,5000))dispose(this.group.children[0]);
   }
+  drawPath(sample) {
+    const d=this.data,{poses,stride,tf}=sample.userData;
+    const count=poses.length/stride,positions=new Float32Array(count*3);
+    for(let i=0;i<count;i++)positions.set(poses.subarray(i*stride,i*stride+3),i*3);
+    clearGroup(sample);
+    sample.position.copy(xyz(d.Offset));
+    const content=new T.Group();
+    applyPose(content,matrix(tf));
+    sample.add(content);
+    const color=rgb(d.Color),alpha=d.Alpha??1;
+    const line=d['Line Style']==='Billboards'?billboardPath(positions,color,d['Line Width'],alpha):polyline(positions,color);
+    line.material.transparent=alpha<1;line.material.opacity=alpha;
+    content.add(line);
+    if(!count||stride!==7||d['Pose Style']==='None')return;
+    const template=d['Pose Style']==='Axes'?axes(d.Length,d.Radius):arrow(rgb(d['Pose Color']),{
+      'Shaft Length':d['Shaft Length'],'Shaft Radius':d['Shaft Diameter']/2,
+      'Head Length':d['Head Length'],'Head Radius':d['Head Diameter']/2
+    });
+    const parts=template.children.map(part=>{
+      part.updateMatrix();
+      const mesh=new T.InstancedMesh(part.geometry,part.material,count);
+      mesh.frustumCulled=false;
+      content.add(mesh);
+      return {mesh,local:part.matrix};
+    });
+    const instance=new T.Matrix4();
+    for(let i=0;i<count;i++){
+      const transform=matrix(poses.subarray(i*7,i*7+7));
+      for(const {mesh,local} of parts)mesh.setMatrixAt(i,instance.multiplyMatrices(transform,local));
+    }
+    for(const {mesh} of parts)mesh.instanceMatrix.needsUpdate=true;
+  }
+  prunePaths() {
+    while(this.group.children.length>this.data['Buffer Length'])dispose(this.group.children[0]);
+  }
+  stylePath() {
+    this.prunePaths();
+    for(const sample of this.group.children)this.drawPath(sample);
+  }
   receive(m,buffer,offset) {
     if(this.type!=='Image')view.invalidate();
     if(m.stamp&&this.stamp&&m.stamp<this.stamp-.05)this.reset();
@@ -333,7 +412,15 @@ class Display {
     if(this.type==='Image'){this.image(m,buffer,offset).catch(e=>this.stats.error=e.message);return}
     if(this.cloud){this.points(new Float32Array(buffer,offset,m.length/4),m);return}
     if(m.pose&&this.type!=='Map'){this.addPose(matrix(m.tf).multiply(matrix(m.pose)));return}
-    if(this.type==='Path'||this.type==='Polygon'){
+    if(this.type==='Path'){
+      const sample=new T.Group();
+      sample.userData={poses:data(),stride:m.stride||3,tf:m.tf};
+      this.drawPath(sample);
+      this.group.add(sample);
+      this.prunePaths();
+      return;
+    }
+    if(this.type==='Polygon'){
       const a=data();transformPoints(a,3,m.tf);
       const line=polyline(a,rgb(d.Color));line.position.copy(xyz(d.Offset));
       line.material.transparent=true;line.material.opacity=d.Alpha??1;

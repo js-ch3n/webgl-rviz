@@ -171,9 +171,9 @@ def decode(typ, raw):
             if any(p.header.frame_id and p.header.frame_id.strip('/') != frame.strip('/') for p in m.poses):
                 raise ValueError('Path 含多个不同坐标系')
             step = max(1, (n+39999)//40000)
-            points = [vec(p.pose.position) for p in m.poses[::step]]
+            points = [pose(p.pose) for p in m.poses[::step]]
             if n and (n-1)%step:
-                points.append(vec(m.poses[-1].pose.position))
+                points.append(pose(m.poses[-1].pose))
         else:
             points = [pose(p) for p in m.poses[:1500]]
         a = np.asarray(points, dtype='<f4')
@@ -181,6 +181,8 @@ def decode(typ, raw):
             raise ValueError('位姿含无效值')
         data = a.tobytes()
         info = dict(count=n)
+        if kind == 'path':
+            info['stride'] = 7
     elif kind == 'grid':
         w,h = m.info.width,m.info.height
         if not (0 < w <= 4096 and 0 < h <= 4096 and len(m.data)==w*h and m.info.resolution>0):

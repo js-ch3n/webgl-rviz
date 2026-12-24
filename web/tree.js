@@ -43,7 +43,9 @@ function makeData(type,name=type,topic=''){
     TF:{'Show Names':true,'Show Axes':true,'Marker Scale':1},
     Odometry:{'Position Tolerance':.1,'Angle Tolerance':.1,Keep:100,Shape:{Value:'Arrow',Color:'255; 25; 0',Alpha:1,
       'Axes Length':1,'Axes Radius':.1,'Shaft Length':.8,'Shaft Radius':.05,'Head Length':.2,'Head Radius':.1}},
-    Path:{Color:'25; 255; 0',Alpha:1,'Buffer Length':1,Offset:tuple(new V())},
+    Path:{'Line Style':'Lines','Line Width':.03,Color:'25; 255; 0',Alpha:1,'Buffer Length':1,Offset:tuple(new V()),
+      'Pose Style':'None',Length:.3,Radius:.03,'Pose Color':'255; 85; 255',
+      'Shaft Length':.1,'Shaft Diameter':.1,'Head Length':.2,'Head Diameter':.3},
     Pose:{Shape:{Value:'Arrow',Color:'255; 25; 0','Axes Length':1,'Axes Radius':.1}},
     PoseArray:{Color:'255; 25; 0','Arrow Length':.3},
     PointStamped:{Color:'204; 41; 204',Alpha:1,Radius:.2,'History Length':1},
@@ -137,7 +139,8 @@ function property(root,depth,obj,key,owner,opt={}){
       }else if(owner){
         const l=state.layers.get(owner);
         if(l){
-          if(l.cloud&&!['Topic','Queue Size','Unreliable'].includes(key))l.style();
+          if(l.type==='Path'&&!['Topic','Queue Size','Unreliable'].includes(key))l.stylePath();
+          else if(l.cloud&&!['Topic','Queue Size','Unreliable'].includes(key))l.style();
           else {l.reset();state.revision++}
         }
       }
@@ -267,7 +270,19 @@ function displayFields(root,d,depth){
       prop('Shape',{choices:['Arrow','Axes']});break;
     case 'Pose':case 'PoseWithCovariance':prop('Shape',{choices:['Arrow','Axes']});break;
     case 'PoseArray':prop('Color',{color:true});prop('Arrow Length',positive);break;
-    case 'Path':prop('Buffer Length',integer);prop('Color',{color:true});prop('Alpha',alpha);prop('Offset');break;
+    case 'Path':
+      prop('Line Style',{choices:['Lines','Billboards'],rebuild:true});
+      if(d['Line Style']==='Billboards')prop('Line Width',{min:.001});
+      prop('Color',{color:true});prop('Alpha',alpha);prop('Buffer Length',integer);prop('Offset');
+      prop('Pose Style',{choices:['None','Axes','Arrows'],rebuild:true});
+      if(d['Pose Style']==='Axes'){
+        prop('Length',{min:0});prop('Radius',{min:0});
+      }
+      if(d['Pose Style']==='Arrows'){
+        prop('Pose Color',{color:true});
+        for(const key of ['Shaft Length','Shaft Diameter','Head Length','Head Diameter'])prop(key,{min:0});
+      }
+      break;
     case 'PointStamped':prop('Color',{color:true});prop('Alpha',alpha);prop('Radius',positive);prop('History Length',integer);break;
     case 'GridCells':case 'Polygon':prop('Color',{color:true});prop('Alpha',alpha);break;
   }

@@ -1,6 +1,7 @@
 'use strict';
 const controllers=['FPS','FrameAligned','Orbit','ThirdPersonFollower','TopDownOrtho','XYOrbit'];
 const orbitMode=t=>['Orbit','ThirdPersonFollower','XYOrbit'].includes(t);
+const publishPointCursor='url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'24\' height=\'24\' viewBox=\'0 0 24 24\'%3E%3Ccircle cx=\'12\' cy=\'12\' r=\'5\' fill=\'%232565b2\' stroke=\'white\' stroke-width=\'2\'/%3E%3C/svg%3E") 12 12, crosshair';
 const names={Interact:'Interact',MoveCamera:'Move Camera',Select:'Select',FocusCamera:'Focus Camera',
   Measure:'Measure',SetInitialPose:'2D Pose Estimate',SetGoal:'2D Nav Goal',PublishPoint:'Publish Point'};
 const hints={
@@ -26,7 +27,8 @@ function message(text,html=false){
 function setTool(tool){
   state.tool=tool;view.clearGuide();
   for(const b of document.querySelectorAll('#toolbar button[data-tool]'))b.classList.toggle('checked',b.dataset.tool===tool);
-  view.canvas.style.cursor=['Measure','PublishPoint','SetGoal','SetInitialPose'].includes(tool)?'crosshair':'default';
+  view.pointHover=null;
+  view.canvas.style.cursor=['Measure','SetGoal','SetInitialPose'].includes(tool)?'crosshair':'default';
   message(hints[tool]||hints.Interact,true);
 }
 function applyView(v){
@@ -206,7 +208,7 @@ class Viewer {
     camera.updateMatrixWorld();
     const projection=camera.projectionMatrix;
     const viewProjection=new T.Matrix4().multiplyMatrices(projection,camera.matrixWorldInverse);
-    const clip=new T.Vector4(), world=new V();
+    const clip=new T.Vector4(), local=new V(), modelViewProjection=new T.Matrix4();
     const ratio=this.renderer.getPixelRatio();
     let nearest=Infinity, point=null;
     for(const layer of state.layers.values()){
@@ -215,9 +217,11 @@ class Viewer {
         const {size,pixels,sphere,opacity}=obj.material.uniforms;
         if(!obj.visible||opacity.value<=0)continue;
         const {attributes,drawRange}=obj.geometry;
-        for(let i=drawRange.start;i<drawRange.start+drawRange.count;i++){
-          world.fromBufferAttribute(attributes.position,i).applyMatrix4(obj.matrixWorld);
-          clip.set(world.x,world.y,world.z,1).applyMatrix4(viewProjection);
+        modelViewProjection.multiplyMatrices(viewProjection,obj.matrixWorld);
+        const end=Math.min(attributes.position.count,drawRange.start+drawRange.count);
+        for(let i=drawRange.start;i<end;i++){
+          local.fromBufferAttribute(attributes.position,i);
+          clip.set(local.x,local.y,local.z,1).applyMatrix4(modelViewProjection);
           const {w}=clip;
           if(w<=0||Math.abs(clip.x)>w||Math.abs(clip.y)>w||Math.abs(clip.z)>w)continue;
           const depth=clip.z/w;
@@ -228,11 +232,17 @@ class Viewer {
           const dx=Math.abs((clip.x/w+1)*this.w/2-x),dy=Math.abs((1-clip.y/w)*this.h/2-y);
           if(dx>radius||dy>radius)continue;
           if((sphere.value>.5||pixels.value>0)&&dx*dx+dy*dy>radius*radius)continue;
-          nearest=depth;point=world.clone();
+          nearest=depth;point=local.clone().applyMatrix4(obj.matrixWorld);
         }
       }
     }
     return point;
+  }
+  hoverPublishPoint(){
+    if(state.tool!=='PublishPoint'||!this.pointHover)return;
+    const p=this.pickCloudPoint(...this.pointHover);
+    this.canvas.style.cursor=p?publishPointCursor:'default';
+    message(p?'<b>Left-Click:</b> Select this point. ['+p.toArray().map(num).join(', ')+']':hints.PublishPoint,true);
   }
   focus(p){
     if(!p)return;
@@ -323,7 +333,19 @@ class Viewer {
       }
       e.preventDefault();
     };
+    c.onpointerleave=()=>{
+      this.pointHover=null;
+      if(state.tool==='PublishPoint'){
+        c.style.cursor='default';message(hints.PublishPoint);
+      }
+    };
     c.onpointermove=e=>{
+      if(state.tool==='PublishPoint'&&(!this.drag||this.drag.tool==='PublishPoint')){
+        this.pointHover=[e.offsetX,e.offsetY];
+        if(!this.pointHoverFrame)this.pointHoverFrame=requestAnimationFrame(()=>{
+          this.pointHoverFrame=0;this.hoverPublishPoint();
+        });
+      }
       const d=this.drag;if(!d)return;
       const {offsetX:x,offsetY:y}=e;
       if(d.tool==='MoveCamera'||d.tool==='Interact')this.motion(x-d.x,y-d.y,e);
