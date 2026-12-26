@@ -2,6 +2,7 @@
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
@@ -32,6 +33,14 @@ class MessageTests(unittest.TestCase):
         frame,stamp,info,data = livox(raw)
         self.assertEqual((frame,stamp.secs,stamp.nsecs,info['count']),('body',2,3,1))
         self.assertEqual(struct.unpack('<4f',data),(1,2,3,128))
+
+
+class CloudHistoryTests(unittest.TestCase):
+    def test_browser_cloud_history(self):
+        node = shutil.which('node')
+        if not node or int(subprocess.check_output([node, '-p', 'process.versions.node.split(".")[0]'])) < 18:
+            self.skipTest('Node.js 18+ required for browser logic tests')
+        subprocess.run([node, 'tests/test_cloud.js'], cwd=ROOT, timeout=30, check=True)
 
 
 class LaunchTests(unittest.TestCase):

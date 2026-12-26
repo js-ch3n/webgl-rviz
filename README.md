@@ -86,6 +86,10 @@ type rviz
 rviz -d "$(rospack find fast_lio)/rviz_cfg/loam_livox.rviz"
 ```
 
+### 点云历史和内存
+
+点云历史按固定坐标系的空间块合并，视野外的块跳过绘制，块内各帧独立过期。右下角显示所有已启用点云图层的有效点总数和已分配的 CPU 顶点缓冲容量（包含预留空间，不含显存及其他开销）。长时间累积可能耗尽内存或显存。卡顿时可减小 **Decay Time**，设为 0 只保留最新帧。切换 Fixed Frame、重置时间或回放时间倒退可能清空历史。
+
 ### 如何看帧率
 
 左下方 Time 面板下的状态栏显示实际重绘次数。没有新数据、相机静止且场景没有变化时，帧率可以降到 0。只有数据更新时，绘制上限由 **Global Options → Frame Rate** 决定。拖动和缩放视角时，渲染器会以至少 60 FPS 为目标，实际帧率受显示器、浏览器和场景负载影响。这样即便加载设置为 10 FPS 的 FAST-LIO 配置，视角也可以流畅移动。更高的绘制帧率不会增加 ROS 消息的发布频率。
@@ -123,8 +127,8 @@ roslaunch webgl_rviz webgl_rviz.launch port:=8766 open_browser:=true
 ## 兼容范围与测试
 
 - 支持 Grid、Axes、Group、TF、PointCloud、PointCloud2、LaserScan、Odometry、Pose、PoseArray、PoseWithCovariance、PointStamped、Path、Polygon、GridCells、Map、常用 Marker / MarkerArray 形状，以及 Image 的常用 8 位格式和压缩图像。
-- 浏览器不能直接运行原生 Qt / OGRE 插件。RobotModel、InteractiveMarkers、相机投影、外部网格和协方差椭球等尚未实现。部分材质、点样式、时间同步和面板停靠行为与原生有差异。网络传输使用 TCPROS。单帧点云保留所有有效点，历史缓冲设有上限。Publish Point 仅在命中可选点云时发布该采样点的坐标。
+- 浏览器不能直接运行原生 Qt / OGRE 插件。RobotModel、InteractiveMarkers、相机投影、外部网格和协方差椭球等尚未实现。部分材质、点样式、时间同步和面板停靠行为与原生有差异。网络传输使用 TCPROS。单帧点云保留所有有效点，历史点云按 Decay Time 清理，不设总点数或帧数上限。Publish Point 仅在命中可选点云时发布该采样点的坐标。
 - 可读写常用的 RViz YAML 配置。已有 Qt 窗口布局数据随配置保留，浏览器不重建完整 Qt 二进制窗口状态。网页端的 Recent Configs 缓存在该站点的浏览器本地存储中。
-- 在仓库根目录运行 `python3 -m unittest discover -s tests -v` 可离线检查配置、编码、工具消息和 Bash 启动器。另已用隔离 ROS Master、原生 RViz 和浏览器做配置往返及操作测试。
+- 在仓库根目录运行 `python3 -m unittest discover -s tests -v` 可离线检查配置、编码、工具消息和 Bash 启动器。若有 Node.js 18 或更高版本，还会自动运行点云历史回归测试，也可单独执行 `node tests/test_cloud.js`。另已用隔离 ROS Master、原生 RViz 和浏览器做配置往返及操作测试。
 
 Three.js r128 的 MIT 许可见 [web/THREE-LICENSE.txt](web/THREE-LICENSE.txt)。本项目为独立的 WebGL 实现，原生图标和字体在运行时从本机安装目录读取。

@@ -24,6 +24,15 @@ function statusUpdate(){
   const key=JSON.stringify([state.frames,state.tfFrames,...[...state.layers.values()].map(l=>[l.stats.error,!!l.stats.received])]);
   if(key!==lastStatus&&!state.finishEdit){lastStatus=key;renderDisplays()}
   refreshValues('displayTree');
+  let points=0,bytes=0;
+  for(const l of state.layers.values())if(l.enabled&&l.cloud){
+    points+=l.history.count;bytes+=l.history.bytes;
+  }
+  const stats=$('cloudStats');
+  stats.hidden=!points;
+  const capacity=bytes<1048576?(bytes/1024).toFixed(1)+' KiB':(bytes/1048576).toFixed(1)+' MiB';
+  stats.textContent=points?points.toLocaleString()+' pts · '+capacity:'';
+  stats.title='All enabled point clouds · allocated CPU vertex buffers, excluding GPU memory';
 }
 async function discover(){
   if(discovering||stopped)return;

@@ -182,11 +182,12 @@ function pointMaterial(d) {
   return new T.ShaderMaterial({
     uniforms:u,vertexShader:`
     attribute float strength;
+    attribute vec3 sensor;
     uniform float mode,size,pixels,lo,hi,axis,fixedAxis,invert,rainbow;
     uniform vec3 tint,minCol,maxCol;
     varying vec3 outColor;
     void main() {
-      vec3 coord=fixedAxis>.5?(modelMatrix*vec4(position,1.)).xyz:position;
+      vec3 coord=fixedAxis>.5?(modelMatrix*vec4(position,1.)).xyz:sensor;
       float val=axis<0.?strength:(axis<.5?coord.x:(axis<1.5?coord.y:coord.z));
       float t=clamp((val-lo)/max(hi-lo,0.00001),0.,1.);
       float h=(invert>.5?1.-t:t)*5.;
@@ -224,11 +225,141 @@ function pointStyle(layer) {
   mat.transparent=d.Alpha<1;mat.depthWrite=!mat.transparent;
 }
 
+// Each cell has one writable tail. Full blocks remain drawable until their
+// last frame expires. A block size limits individual uploads, never retention.
+const cellSize=32, blockPoints=65536;
+class CloudHistory {
+  constructor(group,material){
+    this.group=group;this.material=material;
+    this.tails=new Map();this.frames=[];
+    this.count=0;this.bytes=0;
+  }
+  allocate(block,capacity){
+    const old=block.obj.geometry,prev=old.attributes.position?.data;
+    const geo=new T.BufferGeometry(),array=new Float32Array(capacity*block.stride);
+    if(prev)array.set(prev.array);
+    this.bytes+=array.byteLength-(prev?.array.byteLength||0);
+    const buf=new T.InterleavedBuffer(array,block.stride);
+    buf.setUsage(T.DynamicDrawUsage);
+    const position=new T.InterleavedBufferAttribute(buf,3,0);
+    geo.setAttribute('position',position);
+    geo.setAttribute('strength',new T.InterleavedBufferAttribute(buf,1,3));
+    // Keep sensor axes for coloring when different transforms share a cell.
+    geo.setAttribute('sensor',block.stride===4?position:new T.InterleavedBufferAttribute(buf,3,4));
+    geo.setDrawRange(old.drawRange.start,0);
+    geo.boundingSphere=new T.Sphere();
+    old.dispose();block.obj.geometry=geo;
+    block.buf=buf;
+  }
+  create(key,stride,capacity){
+    const obj=new T.Points(new T.BufferGeometry(),this.material);
+    const block={key,obj,stride,end:0,box:new T.Box3()};
+    this.allocate(block,capacity);
+    this.group.add(obj);
+    if(key!==null)this.tails.set(key,block);
+    return block;
+  }
+  remove(block){
+    this.bytes-=block.buf.array.byteLength;
+    this.group.remove(block.obj);block.obj.geometry.dispose();
+    if(this.tails.get(block.key)===block)this.tails.delete(block.key);
+  }
+  clear(){
+    for(const obj of this.group.children)obj.geometry.dispose();
+    this.group.clear();this.tails.clear();this.frames.length=0;
+    this.count=this.bytes=0;
+  }
+  expire(){
+    const frame=this.frames.shift();
+    for(const {block,count} of frame.spans){
+      const range=block.obj.geometry.drawRange;
+      range.start+=count;range.count-=count;
+      if(!range.count)this.remove(block);
+    }
+    this.count-=frame.count;
+  }
+  prune(seconds){
+    const n=this.frames.length;
+    while(this.frames.length&&(seconds===0?this.frames.length>1:
+      state.ros-this.frames[0].time>seconds))this.expire();
+    if(n!==this.frames.length)view.invalidate();
+  }
+  live(frame,a,tf){
+    // Most live clouds need only a single buffer upload, even with a moving TF.
+    const previous=this.frames.length===1?this.frames[0]:null;
+    let block=previous?.live?previous.spans[0]?.block:null;
+    if(!block||block.buf.count<frame.count||!frame.count){
+      this.clear();
+      if(!frame.count)return;
+      block=this.create(null,4,2**Math.ceil(Math.log2(frame.count)));
+    }else{
+      this.frames.length=0;this.count=0;
+    }
+    block.buf.array.set(a);block.end=frame.count;
+    block.box.makeEmpty();
+    const p=new V();
+    for(let i=0;i<a.length;i+=4)block.box.expandByPoint(p.fromArray(a,i));
+    applyPose(block.obj,matrix(tf));block.obj.updateMatrixWorld();
+    frame.spans.push({block,count:frame.count});
+  }
+  spatial(frame,a,tf){
+    const transform=tf?matrix(tf):null, stride=tf?7:4, p=new V();
+    let lastKey,lastBlock;
+    for(let i=0;i<a.length;i+=4){
+      p.fromArray(a,i);
+      if(transform)p.applyMatrix4(transform);
+      const x=Math.round(p.x/cellSize),y=Math.round(p.y/cellSize),z=Math.round(p.z/cellSize);
+      // Pack normal cell coordinates into an exact integer. Fall back to a
+      // string outside +/- 524 km so distant cells cannot collide.
+      const key=Math.max(Math.abs(x),Math.abs(y),Math.abs(z))<16384?
+        ((stride*32768+x)*32768+y)*32768+z:stride+':'+x+','+y+','+z;
+      let block=key===lastKey?lastBlock:this.tails.get(key);
+      if(block&&block.end===block.buf.count){
+        const start=block.obj.geometry.drawRange.start;
+        if(start>=block.end/2){
+          // Reclaim a retired prefix without moving points on every expiry.
+          block.buf.array.copyWithin(0,start*stride);
+          block.end-=start;block.obj.geometry.drawRange.start=0;
+          block.buf.updateRange.offset=0;block.buf.updateRange.count=block.end*stride;
+        }else if(block.end<blockPoints)this.allocate(block,2*block.end);
+        else block=null;
+      }
+      if(!block)block=this.create(key,stride,128);
+      lastKey=key;lastBlock=block;
+      if(!block.pending){
+        block.pending={block,count:0};frame.spans.push(block.pending);
+      }
+      const b=block.buf.array,j=block.end*stride;
+      b[j]=p.x;b[j+1]=p.y;b[j+2]=p.z;b[j+3]=a[i+3];
+      if(tf){b[j+4]=a[i];b[j+5]=a[i+1];b[j+6]=a[i+2]}
+      block.box.expandByPoint(p.fromArray(b,j));
+      block.end++;block.pending.count++;
+    }
+  }
+  add(a,tf,seconds){
+    const frame={time:state.ros,count:a.length/4,live:seconds===0,spans:[]};
+    if(frame.live)this.live(frame,a,tf);
+    else this.spatial(frame,a,tf);
+    for(const {block,count} of frame.spans){
+      block.pending=null;
+      const {buf,end,stride,obj}=block,geo=obj.geometry;
+      // Multiple messages can arrive between renders, including while culled.
+      const range=buf.updateRange,start=(end-count)*stride;
+      range.offset=range.count<0?start:Math.min(range.offset,start);
+      range.count=end*stride-range.offset;buf.needsUpdate=true;
+      geo.drawRange.count=end-geo.drawRange.start;
+      block.box.getBoundingSphere(geo.boundingSphere);
+    }
+    this.frames.push(frame);this.count+=frame.count;
+    this.prune(seconds);
+  }
+}
+
 class Display {
   constructor(data){
     this.data=data;this.type=typeOf(data);this.group=new T.Group();
     this.cloud=cloudTypes.includes(this.type);this.stats={};this.seq=0;
-    this.enabled=true;this.count=0;this.stamp=0;
+    this.enabled=true;this.stamp=0;
     if(this.type==='Image'){
       this.dock=document.createElement('section');this.dock.className='dock imagePanel';
       this.dock.innerHTML='<header>'+icon('Image')+'<span></span><button>×</button></header><canvas></canvas>';
@@ -239,17 +370,22 @@ class Display {
     this.reset();
   }
   reset() {
-    this.seq=0;this.stamp=0;this.stats={};this.count=0;this.range=null;
+    this.seq=0;this.stamp=0;this.stats={};this.range=null;
     this.previous=null;this.tfObjects=new Map();
-    clearGroup(this.group);
-    this.material=this.cloud?pointMaterial(this.data):null;
+    if(this.cloud){
+      this.material??=pointMaterial(this.data);
+      this.history??=new CloudHistory(this.group,this.material);
+      this.history.clear();
+    }else clearGroup(this.group);
     if(this.type==='Grid')this.group.add(gridGeometry(this.data));
     if(this.type==='Axes')this.group.add(axes(this.data.Length,this.data.Radius));
     this.updateTF();
   }
   destroy(){
     this.dock?.remove();
-    clearGroup(this.group);this.material?.dispose();view.scene.remove(this.group);
+    if(this.cloud){this.history.clear();this.material.dispose()}
+    else clearGroup(this.group);
+    view.scene.remove(this.group);
   }
   async image(m,buffer,offset){
     const c=this.dock.querySelector('canvas'),ctx=c.getContext('2d');
@@ -283,68 +419,43 @@ class Display {
   }
   style() {
     if(this.cloud){
-      if(this.group.children.length)this.bounds(this.group.children.at(-1));
-      pointStyle(this);this.prune();
+      this.bounds();pointStyle(this);this.prune();
     }else this.reset();
   }
-  bounds(obj) {
-    const d=this.data,a=obj.geometry.attributes.position.data.array.subarray(0,obj.geometry.drawRange.count*4);
+  bounds() {
+    // Match the latest message's range, independent of how its points split.
+    const d=this.data,frame=this.history.frames.at(-1);
     const channel=['x','y','z'].indexOf(d['Channel Name']);
     const axis=d['Color Transformer']==='AxisColor';
     const i=axis?Math.max(0,'XYZ'.indexOf(d.Axis)):channel>=0?channel:3;
-    const e=axis&&d['Use Fixed Frame']?obj.matrix.elements:null;
+    const fixedAxis=axis&&d['Use Fixed Frame']!==false;
     let lo=Infinity,hi=-Infinity;
-    for(let j=0;j<a.length;j+=4){
-      const value=e?a[j]*e[i]+a[j+1]*e[4+i]+a[j+2]*e[8+i]+e[12+i]:a[j+i];
-      lo=Math.min(lo,value);hi=Math.max(hi,value);
+    for(const {block,count} of frame?.spans||[]){
+      const {stride,end,buf,obj}=block,a=buf.array;
+      const e=fixedAxis&&frame.live?obj.matrix.elements:null;
+      const offset=!fixedAxis&&i<3&&stride===7?4+i:i;
+      for(let j=(end-count)*stride;j<end*stride;j+=stride){
+        const value=e?a[j]*e[i]+a[j+1]*e[4+i]+a[j+2]*e[8+i]+e[12+i]:a[j+offset];
+        lo=Math.min(lo,value);hi=Math.max(hi,value);
+      }
     }
-    this.range=a.length?[lo,hi]:[0,1];
+    this.range=lo<=hi?[lo,hi]:[0,1];
     if(d['Autocompute Intensity Bounds']&&d['Color Transformer']==='Intensity'){
       [d['Min Intensity'],d['Max Intensity']]=this.range;
     }
   }
-  dropCloud(){
-    const p=this.group.children[0];
-    this.count-=p.geometry.drawRange.count;view.invalidate();
-    this.group.remove(p);p.geometry.dispose();
-  }
   prune(){
-    const c=this.group.children;
-    if(!this.cloud)return;
-    const seconds=this.data['Decay Time'];
-    while(c.length&&((seconds===0?c.length>1:state.ros-c[0].userData.time>seconds)||
-      (c.length>1&&this.count>1600000)||c.length>500))this.dropCloud();
+    this.history.prune(this.data['Decay Time']);
   }
   points(a,m){
     const d=this.data;
-    if(!this.count&&d['Color Transformer']==='Intensity'&&!m.intensity){
+    if(!this.history.count&&d['Color Transformer']==='Intensity'&&!m.intensity){
       d['Color Transformer']=m.rgb?'RGB8':'AxisColor';
     }
-    // Reuse the live GPU allocation even when scan lengths vary.
-    const live=d['Decay Time']===0;
-    let obj=live?this.group.children[0]:null;
-    if(obj&&obj.geometry.attributes.position.count<a.length/4){this.dropCloud();obj=null}
-    if(!obj){
-      const storage=live?new Float32Array(Math.max(4,2**Math.ceil(Math.log2(a.length)))):a.slice();
-      const buf=new T.InterleavedBuffer(storage,4),geo=new T.BufferGeometry();
-      if(live)buf.setUsage(T.DynamicDrawUsage);
-      geo.setAttribute('position',new T.InterleavedBufferAttribute(buf,3,0));
-      geo.setAttribute('strength',new T.InterleavedBufferAttribute(buf,1,3));
-      obj=new T.Points(geo,this.material);
-      this.group.add(obj);
-    }else this.count-=obj.geometry.drawRange.count;
-    if(live){
-      const buf=obj.geometry.attributes.position.data;
-      buf.array.set(a);buf.updateRange.offset=0;buf.updateRange.count=a.length||-1;
-      buf.needsUpdate=true;obj.geometry.boundingSphere=null;
-    }
-    obj.geometry.setDrawRange(0,a.length/4);
-    applyPose(obj,matrix(m.tf));
-    obj.updateMatrixWorld();
-    this.bounds(obj);pointStyle(this);
-    obj.frustumCulled=false;obj.userData.time=state.ros;
-    this.count+=a.length/4;this.prune();
+    this.history.add(a,m.tf,d['Decay Time']);
+    this.bounds();pointStyle(this);
   }
+
   addPose(p) {
     const d=this.data,pose=new T.Group();
     applyPose(pose,p);

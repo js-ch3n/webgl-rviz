@@ -431,8 +431,9 @@ class Viewer {
     for(const l of state.layers.values()){
       if(!l.enabled||!l.cloud||!l.data.Selectable)continue;
       for(const obj of l.group.children){
-        const attr=obj.geometry.attributes.position;
-        for(let i=0;i<Math.min(attr.count,obj.geometry.drawRange.count);i++){
+        const {attributes,drawRange}=obj.geometry,attr=attributes.position;
+        const end=Math.min(attr.count,drawRange.start+drawRange.count);
+        for(let i=drawRange.start;i<end;i++){
           p.fromBufferAttribute(attr,i).applyMatrix4(obj.matrixWorld).project(this.camera);
           const px=(p.x+1)*this.w/2,py=(1-p.y)*this.h/2;
           if(Math.abs(p.z)<=1&&px>=minX&&px<=Math.max(x,sx)&&py>=minY&&py<=Math.max(y,sy))
