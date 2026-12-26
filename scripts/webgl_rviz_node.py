@@ -7,10 +7,12 @@ from pathlib import Path
 import json
 import os
 import secrets
+import socket
 import struct
 import threading
 import time
 
+import rosgraph
 import rospy
 import tf2_ros
 import yaml
@@ -336,8 +338,27 @@ class Handler(BaseHTTPRequestHandler):
         self.send_body(packet,'application/octet-stream')
 
 
+def init_ros():
+    # Direct launchers can pass private params that init_node writes to the Master.
+    uri = rosgraph.get_master_uri()
+    warning = f'[WARN] Cannot contact ROS Master at {uri}. Start roscore or check ROS_MASTER_URI.'
+    # Bound the XML-RPC probe before rospy starts any networking threads.
+    previous_timeout = socket.getdefaulttimeout()
+    try:
+        socket.setdefaulttimeout(3.0)
+        if not rosgraph.is_master_online(uri):
+            raise SystemExit(warning)
+    finally:
+        socket.setdefaulttimeout(previous_timeout)
+    try:
+        rospy.init_node('webgl_rviz',anonymous=True)
+    except (ConnectionError,socket.timeout,socket.gaierror):
+        # The Master may have stopped between the probe and setParam.
+        raise SystemExit(warning) from None
+
+
 if __name__ == '__main__':
-    rospy.init_node('webgl_rviz',anonymous=True)
+    init_ros()
     port = int(rospy.get_param('~port',8766))
     bind_address = bind_ipv4(rospy.get_param('~bind',DEFAULT_BIND_ADDRESS))
     allow_remote_tools = rospy.get_param('~allow_remote_tools',False)

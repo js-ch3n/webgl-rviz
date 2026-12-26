@@ -1,8 +1,10 @@
 """Run after sourcing ROS Noetic. Does not connect to a ROS master."""
 import json
+import os
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 import shutil
+import socket
 import struct
 import subprocess
 import sys
@@ -44,6 +46,20 @@ class CloudHistoryTests(unittest.TestCase):
 
 
 class LaunchTests(unittest.TestCase):
+    def test_direct_node_without_master(self):
+        # Reserve a loopback port without listening. Private args trigger setParam in init_node.
+        with socket.socket() as offline:
+            offline.bind(('127.0.0.1',0))
+            uri = 'http://127.0.0.1:%d' % offline.getsockname()[1]
+            result = subprocess.run([sys.executable,'scripts/webgl_rviz_node.py','_open_browser:=false'],
+                                    cwd=ROOT,env=dict(os.environ,ROS_MASTER_URI=uri),
+                                    capture_output=True,text=True,timeout=10)
+        self.assertEqual(result.returncode,1)
+        self.assertIn('[WARN] Cannot contact ROS Master',result.stderr)
+        self.assertIn(uri,result.stderr)
+        self.assertIn('roscore',result.stderr)
+        self.assertNotIn('Traceback',result.stderr)
+
     def test_shell_override_and_reuse(self):
         class Server(BaseHTTPRequestHandler):
             def do_GET(self):

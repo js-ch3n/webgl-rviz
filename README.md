@@ -23,6 +23,8 @@ cd "$HOME/workspace/webgl-rviz-classic"
 
 如果还没运行 ROS Master，默认本机环境下 `roslaunch` 会启动它。按 `Ctrl+C` 停止本次启动的进程，包含本次启动的 Master。已有建图节点时，在连接相同 Master 的另一个终端启动查看器即可。需要自定义消息定义时先加载对应工作空间。
 
+直接运行 `scripts/webgl_rviz_node.py` 时需已有 ROS Master。若连接失败，节点会打印包含 Master 地址的 `[WARN]` 提示并退出。请先启动 `roscore` 或检查 `ROS_MASTER_URI` 后重试。
+
 精简环境需要补齐依赖。Three.js 已随仓库提供，无需 npm 或 rosbridge。
 
 ```bash
